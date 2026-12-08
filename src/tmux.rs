@@ -230,8 +230,9 @@ since copying from the terminal is awkward. Files the user pastes or drops arriv
 
 pub enum Launch {
     Shell,
-    /// `prompt` is appended to the hub's system prompt.
-    Claude { resume: Option<String>, cont: bool, prompt: String },
+    /// `prompt` is appended to the hub's system prompt; `initial` (if any) is sent as the
+    /// first user message.
+    Claude { resume: Option<String>, cont: bool, prompt: String, initial: String },
 }
 
 /// Fish single-quoted string.
@@ -252,7 +253,7 @@ pub fn new_session(launch: Launch, name: &str, cwd: &str) -> anyhow::Result<Stri
         .collect();
     let (kind, program) = match launch {
         Launch::Shell => ("shell", vec!["fish".to_string(), "-l".into()]),
-        Launch::Claude { resume, cont, prompt } => {
+        Launch::Claude { resume, cont, prompt, initial } => {
             let mut script = format!(
                 "exec claude --settings {} --append-system-prompt {}",
                 fish_quote(&paths::hooks_settings().to_string_lossy()),
@@ -262,6 +263,9 @@ pub fn new_session(launch: Launch, name: &str, cwd: &str) -> anyhow::Result<Stri
                 script += &format!(" --resume {}", fish_quote(&sid));
             } else if cont {
                 script += " --continue";
+            }
+            if !initial.is_empty() {
+                script += &format!(" -- {}", fish_quote(&initial));
             }
             ("claude", vec!["fish".into(), "-l".into(), "-c".into(), script])
         }

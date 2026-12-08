@@ -134,6 +134,37 @@ ports (`<port>.<name>.localhost`) need their own cookie, set from the link on th
 stripped before forwarding), and accept requests only from the hub's or other opened
 ports' origins. Do not expose port 1820 on the LAN.
 
+## Windows (run on your own PC)
+
+The same hub also runs natively on Windows, for use in a browser on the same machine (no SSH
+tunnel). Differences from Linux:
+
+- No tmux: each session runs in its own small holder process (`claude-hub host <id>`) that owns
+  the terminal (ConPTY) and keeps recent output, replayed when a browser attaches. Holders
+  outlive the server, so restarting or upgrading the hub keeps the sessions; they end on logoff
+  or reboot (Claude sessions then show up under **Ended** with Resume).
+- Shells are Windows PowerShell (`CLAUDE_HUB_SHELL` to change). Claude starts as `claude.exe`
+  directly, with the same hooks.
+- Repos are looked up under `CLAUDE_HUB_ROOTS` (`;`-separated, default your user folder) for the
+  new-session suggestions and the PR page's checkouts; the first root is the default folder.
+- VS Code buttons open the folder locally (`vscode://file/...`). `claude-hub attach` is not
+  available; use the browser.
+
+Install (Rust needed) and start at logon as the scheduled task `claude-hub`:
+
+```
+powershell -NoProfile -File deploy\install-windows.ps1
+```
+
+It builds the release exe, copies it to `%LOCALAPPDATA%\claude-hub`, adds that folder to your
+PATH, registers and starts the task and prints the sign-in link; afterwards open
+`http://localhost:1820`. Run it again to upgrade. Settings that the task cannot pass as
+environment variables go in `~/.config/claude-hub/env`, one `KEY=value` per line, e.g.
+`CLAUDE_HUB_ROOTS=C:\repo` or `CLAUDE_HUB_ADO_ORGS=myorg`.
+
+On the PR page, **Review** starts a Claude session that runs `/code-review` on the PR in its
+local checkout. It does not pass `--comment`, so nothing is posted to the PR.
+
 ## Development
 
 ```

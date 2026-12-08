@@ -682,7 +682,6 @@ async function forget(e) {
 // ------------------------------------------------------------ new-session dialog
 
 const dlg = $('#dlg');
-const DEFAULT_CWD = '~/hub';
 let convTimer = null;
 
 // The cwd the new-session dialog would suggest: the current session's, else the last used.
@@ -690,7 +689,7 @@ function defaultCwd() {
   const cur = state.sessions.find((s) => s.id === current);
   // Claude Code never remembers trust for ~ itself, so default to a trusted subfolder.
   const prev = cur?.cwd || localStorageGet('lastCwd');
-  return !prev || prev === '~' ? DEFAULT_CWD : prev;
+  return !prev || prev === '~' ? (state.default_cwd || '~/hub') : prev;
 }
 
 async function quickClaude() {
@@ -740,7 +739,7 @@ $('#dlg-form').addEventListener('submit', async (e) => {
   if (e.submitter?.value !== 'ok') return;
   e.preventDefault();
   const kind = dlg.querySelector('input[name=kind]:checked').value;
-  const cwd = $('#f-cwd').value.trim() || DEFAULT_CWD;
+  const cwd = $('#f-cwd').value.trim() || state.default_cwd || '~/hub';
   const conv = $('#f-conv').value;
   const body = { kind, cwd, name: $('#f-name').value.trim() };
   if (kind === 'claude' && conv === '@continue') body.cont = true;
@@ -787,7 +786,14 @@ const VIDEO = 'mp4|webm|mov';
 const AUDIO = 'mp3|wav|ogg|oga|m4a|flac';
 const DOC = 'md|markdown|mdx|txt|log|json|jsonl|csv|tsv|ya?ml|toml|xml|ini|conf|cfg|env|rs|py|ts|tsx|js|mjs|sh|fish|ps1|cs|go|sql|kql|diff|patch';
 const PREVIEWABLE = `${IMAGE}|pdf|html?|${VIDEO}|${AUDIO}|${DOC}`;
-const FILE_RE = new RegExp(String.raw`(?:~|\.{1,2})?(?:/[\w.@%+~-]+)+\.(?:${PREVIEWABLE})\b|[\w.@%+-]+(?:/[\w.@%+~-]+)*\.(?:${PREVIEWABLE})\b`, 'gi');
+// Windows drive paths (C:\x\y.png, C:/x/y.png) first, then Unix-style and relative paths
+// (relative ones may use \ too).
+const FILE_RE = new RegExp(String.raw`[a-z]:[\\/](?:[\w.@%+~-]+[\\/])*[\w.@%+~-]+\.(?:${PREVIEWABLE})\b|(?:~|\.{1,2})?(?:/[\w.@%+~-]+)+\.(?:${PREVIEWABLE})\b|[\w.@%+-]+(?:[\\/][\w.@%+~-]+)*\.(?:${PREVIEWABLE})\b`, 'gi');
+
+/** Paths with `/` separators (the server accepts both; names are split on `/`). */
+function slashes(path) {
+  return state.platform === 'windows' ? path.replace(/\\/g, '/') : path;
+}
 
 // The side panel is per session: what is open (persisted across reloads) and the preview history.
 const panels = JSON.parse(localStorageGet('panels') || '{}'); // session id -> {mode, path, cwd, dir}
@@ -872,7 +878,7 @@ function fileLinks(t) {
           range: { start: { x: start + 1, y }, end: { x: end + 1, y } },
           text: m[0],
           decorations: { underline: true, pointerCursor: true },
-          activate: (ev, txt) => preview(txt, sessionCwd(t.id)),
+          activate: (ev, txt) => preview(slashes(txt), sessionCwd(t.id)),
         });
       }
       callback(links.length ? links : undefined);
@@ -1091,13 +1097,14 @@ function size(n) {
   return `${(n / 1024 ** 3).toFixed(1)} GB`;
 }
 
-$('#fx-up').onclick = () => showFiles(fx.path.replace(/\/[^/]+\/?$/, '') || '/');
+// Up from C:/x is C:/ (a bare "C:" would mean the drive's current folder).
+$('#fx-up').onclick = () => showFiles((fx.path.replace(/\/[^/]+\/?$/, '') || '/').replace(/^([a-z]:)$/i, '$1/'));
 $('#fx-hidden').onclick = () => { fx.hidden = !fx.hidden; localStorageSet('fxHidden', fx.hidden ? '1' : '0'); showFiles(fx.path); };
 $('#fx-path').addEventListener('keydown', (e) => { if (e.key === 'Enter') showFiles($('#fx-path').value.trim() || '~'); });
 $('#files').addEventListener('keydown', (e) => {
   if (e.key === 'Backspace' && e.target !== $('#fx-path')) { e.preventDefault(); $('#fx-up').click(); }
 });
-$('#fx-code').onclick = (e) => { if (e.shiftKey) askSshHost(); else openInCode(fx.path); };
+$('#fx-code').onclick = (e) => { if (e.shiftKey && state.platform !== 'windows') askSshHost(); else openInCode(fx.path); };
 $('#pv-code').onclick = () => { const { list, index } = pvh(); const h = list[index]; if (h) openInCode(h.path, h.cwd); };
 
 // ------------------------------------------------------------ open pull requests
@@ -1187,17 +1194,19 @@ function prSessions(url) {
   return state.sessions.filter((s) => s.kind === 'claude' && s.links?.some((l) => prKey(l.url) === key)).reverse();
 }
 
-async function prClaude(p, btn) {
+/** New Claude session about PR `p`; with `review`, it starts by running `/code-review` on it. */
+async function prClaude(p, btn, review = false) {
+  const label = btn.textContent;
   btn.disabled = true;
   btn.textContent = 'Starting…';
   try {
-    const { id } = await api('POST', '/api/prs/session', p);
+    const { id } = await api('POST', '/api/prs/session', { ...p, review });
     await waitFor(id);
     select(id);
   } catch (err) {
     toast(err.message, true);
     btn.disabled = false;
-    btn.textContent = 'Claude';
+    btn.textContent = label;
   }
 }
 
@@ -1208,6 +1217,8 @@ function prRow(p) {
   const mark = p.source === 'github' ? '#' : '!';
   const claudeBtn = el('button', { class: 'go new', title: 'New Claude session with this PR in its context, in its local checkout' }, 'Claude');
   claudeBtn.onclick = (e) => { e.preventDefault(); e.stopPropagation(); prClaude(p, claudeBtn); };
+  const reviewBtn = el('button', { class: 'go new', title: 'New Claude session that runs /code-review on this PR (nothing is posted)' }, 'Review');
+  reviewBtn.onclick = (e) => { e.preventDefault(); e.stopPropagation(); prClaude(p, reviewBtn, true); };
   return el('div', { class: `pr${p.draft ? ' draft' : ''}` },
     el('span', { class: 'num' }, `${mark}${p.number}`),
     el('a', { class: 'ti', href: p.url, target: '_blank', rel: 'noopener', title: `${p.title}\n${p.branch} → ${p.target}\n${p.url}` }, p.title),
@@ -1219,6 +1230,7 @@ function prRow(p) {
     el('span', { class: `st rv-${p.review}`, title: r?.[1] || '' }, r?.[0] || ''),
     el('span', { class: 'meta', title: p.source === 'github' ? 'last updated' : 'opened' }, age(Date.parse(p.at))),
     ...sessions.slice(0, 2).map((s) => el('button', { class: 'go jump', title: `Go to session ${s.name}`, onclick: () => select(s.id) }, `↪ ${s.name}`)),
+    reviewBtn,
     claudeBtn);
 }
 
@@ -1346,8 +1358,11 @@ async function askSshHost() {
 function codeUri(path, cwd) {
   // The browser runs elsewhere, so ~ is expanded with the hub's home directory.
   const abs = (x) => (x.startsWith('~') ? state.home + x.slice(1) : x);
-  let p = abs(path);
-  if (!p.startsWith('/')) p = `${abs(cwd || fx.path || '~').replace(/\/$/, '')}/${p}`;
+  const isAbs = (x) => x.startsWith('/') || /^[a-z]:\//i.test(x);
+  let p = slashes(abs(path));
+  if (!isAbs(p)) p = `${slashes(abs(cwd || fx.path || '~')).replace(/\/$/, '')}/${p}`;
+  // Windows: the hub runs on this machine, so VS Code opens the path locally.
+  if (state.platform === 'windows') return `vscode://file/${encodeURI(p)}`;
   return `vscode://vscode-remote/ssh-remote+${encodeURIComponent(sshHost())}${encodeURI(p)}`;
 }
 

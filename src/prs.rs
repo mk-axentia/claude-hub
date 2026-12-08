@@ -140,7 +140,7 @@ fn ado_orgs() -> Vec<String> {
     let orgs = std::env::var("CLAUDE_HUB_ADO_ORGS").unwrap_or_default();
     let mut list: Vec<String> = orgs.split(',').map(str::trim).filter(|o| !o.is_empty()).map(org_url).collect();
     if list.is_empty() {
-        let out = Command::new("az").args(["devops", "configure", "-l"]).output();
+        let out = paths::command("az").args(["devops", "configure", "-l"]).output();
         let text = out.map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
         list.extend(text.lines().filter_map(|l| l.strip_prefix("organization = ")).map(|o| org_url(o.trim())));
     }
@@ -152,12 +152,12 @@ fn org_url(org: &str) -> String {
 }
 
 fn azure(org: &str) -> anyhow::Result<Vec<Pr>> {
-    let user = run(Command::new("az").args(["account", "show", "--query", "user.name", "-o", "json"]))?;
+    let user = run(paths::command("az").args(["account", "show", "--query", "user.name", "-o", "json"]))?;
     let user = user.as_str().unwrap_or_default().to_lowercase();
     let mut seen = HashSet::new();
     let mut out = vec![];
     for (flag, role) in [("--creator", "author"), ("--reviewer", "reviewer")] {
-        let v = run(Command::new("az").args([
+        let v = run(paths::command("az").args([
             "repos", "pr", "list", "--org", org, "-p", "", "--detect", "false", "--status", "active",
             flag, &user, "--top", "200", "-o", "json",
         ]))?;
@@ -229,7 +229,8 @@ pub fn local_dir(pr: &Pr) -> Option<(PathBuf, bool)> {
         }
         if git.is_dir() {
             for (wt, branch) in worktrees(&dir) {
-                let main = wt == dir;
+                // Git prints C:/x/y on Windows, read_dir gives C:\x\y.
+                let main = paths::display(&wt).eq_ignore_ascii_case(&paths::display(&dir));
                 found.push((wt, branch, main));
             }
         } else {
@@ -242,7 +243,7 @@ pub fn local_dir(pr: &Pr) -> Option<(PathBuf, bool)> {
     found.iter().find(|(_, _, main)| *main).or(found.first()).map(|(d, ..)| (d.clone(), false))
 }
 
-/// Git checkouts directly under $HOME, or one folder deeper (e.g. ~/src/<repo>).
+/// Git checkouts directly under the repo roots ($HOME), or one folder deeper (e.g. ~/src/<repo>).
 fn repo_dirs() -> Vec<PathBuf> {
     let children = |d: &std::path::Path| -> Vec<PathBuf> {
         std::fs::read_dir(d)
@@ -250,11 +251,13 @@ fn repo_dirs() -> Vec<PathBuf> {
             .unwrap_or_default()
     };
     let mut out = vec![];
-    for dir in children(&paths::home()) {
-        if dir.join(".git").exists() {
-            out.push(dir);
-        } else {
-            out.extend(children(&dir).into_iter().filter(|d| d.join(".git").exists()));
+    for root in paths::roots() {
+        for dir in children(&root) {
+            if dir.join(".git").exists() {
+                out.push(dir);
+            } else {
+                out.extend(children(&dir).into_iter().filter(|d| d.join(".git").exists()));
+            }
         }
     }
     out
@@ -304,6 +307,16 @@ fn worktrees(dir: &std::path::Path) -> Vec<(PathBuf, String)> {
         out.push((p, String::new()));
     }
     out
+}
+
+/// First message of a review session: `/code-review` on the PR, without `--comment`, so the
+/// findings stay in the session. GitHub PRs by number when in a clone of the repo.
+pub fn review_command(pr: &Pr, dir: Option<&(PathBuf, bool)>) -> String {
+    if pr.source == "github" && dir.is_some() {
+        format!("/code-review {}", pr.number)
+    } else {
+        format!("/code-review {}", pr.url)
+    }
 }
 
 /// System-prompt addition for a Claude session about `pr` started in `dir`.

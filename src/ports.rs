@@ -38,6 +38,7 @@ pub struct Listener {
 
 /// TCP ports listening on loopback or all interfaces (reachable as `localhost:<port>`),
 /// except the hub's own.
+#[cfg(unix)]
 pub fn list() -> Vec<Listener> {
     let Ok(out) = std::process::Command::new("ss").arg("-ltnpH").output() else {
         return Vec::new();
@@ -69,7 +70,56 @@ pub fn list() -> Vec<Listener> {
     ports
 }
 
+/// TCP ports listening on loopback or all interfaces, except the hub's own (Windows:
+/// `netstat -ano`, owners from the process list).
+#[cfg(windows)]
+pub fn list() -> Vec<Listener> {
+    let Ok(out) = paths::command("netstat").args(["-ano", "-p", "TCP"]).output() else {
+        return Vec::new();
+    };
+    let mut ipv6 = paths::command("netstat").args(["-ano", "-p", "TCPv6"]).output().map(|o| o.stdout).unwrap_or_default();
+    let mut text = out.stdout;
+    text.push(b'\n');
+    text.append(&mut ipv6);
+    let procs = tmux::win::processes();
+    let panes: HashMap<u32, String> = tmux::pane_pids().into_iter().map(|(s, p)| (p, s)).collect();
+    let mut seen: HashMap<u16, Listener> = HashMap::new();
+    for line in String::from_utf8_lossy(&text).lines() {
+        // "  TCP    127.0.0.1:4200   0.0.0.0:0   LISTENING   1234"
+        let f: Vec<&str> = line.split_whitespace().collect();
+        if f.len() != 5 || f[3] != "LISTENING" {
+            continue;
+        }
+        let Some((addr, port)) = f[1].rsplit_once(':') else { continue };
+        let Ok(port) = port.parse::<u16>() else { continue };
+        let addr = addr.trim_matches(|c| c == '[' || c == ']');
+        let reachable = matches!(addr, "0.0.0.0" | "::" | "::1") || addr.starts_with("127.");
+        if !reachable || port == paths::port() || seen.contains_key(&port) {
+            continue;
+        }
+        let pid: u32 = f[4].parse().unwrap_or(0);
+        let process = procs.get(&pid).map(|p| p.name.trim_end_matches(".exe").to_string()).unwrap_or_default();
+        let mut session = String::new();
+        let mut p = pid;
+        for _ in 0..64 {
+            if let Some(s) = panes.get(&p) {
+                session = s.clone();
+                break;
+            }
+            match procs.get(&p) {
+                Some(x) if x.ppid != 0 && x.ppid != p => p = x.ppid,
+                _ => break,
+            }
+        }
+        seen.insert(port, Listener { port, process, pid, cmd: String::new(), session });
+    }
+    let mut ports: Vec<Listener> = seen.into_values().collect();
+    ports.sort_by_key(|l| (l.session.is_empty(), l.port));
+    ports
+}
+
 /// `users:(("node",pid=12,fd=20))` -> ("node", 12). Empty for other users' processes.
+#[cfg(unix)]
 fn process(users: &str) -> (String, u32) {
     let Some(rest) = users.split("((\"").nth(1) else { return Default::default() };
     let name = rest.split('"').next().unwrap_or("").to_string();
@@ -84,6 +134,7 @@ fn process(users: &str) -> (String, u32) {
 
 /// The hub session whose pane the process descends from, else (for background processes
 /// reparented to init) the `HUB_ID` it inherited.
+#[cfg(unix)]
 fn owning_session(pid: u32, panes: &HashMap<u32, String>) -> String {
     let ancestor = pane_ancestor(pid, panes);
     if !ancestor.is_empty() {
@@ -100,6 +151,7 @@ fn owning_session(pid: u32, panes: &HashMap<u32, String>) -> String {
         .unwrap_or_default()
 }
 
+#[cfg(unix)]
 fn pane_ancestor(mut pid: u32, panes: &HashMap<u32, String>) -> String {
     for _ in 0..64 {
         if let Some(s) = panes.get(&pid) {
@@ -436,6 +488,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn parses_ss_process() {
         assert_eq!(process(r#"users:(("ng serve --ssl ",pid=506150,fd=60))"#), ("ng serve --ssl ".into(), 506150));
         assert_eq!(process(""), (String::new(), 0));

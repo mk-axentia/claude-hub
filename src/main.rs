@@ -3,6 +3,11 @@ mod hook;
 mod paths;
 mod ports;
 mod prs;
+// The session backend: tmux on Linux, a ConPTY holder process per session on Windows.
+#[cfg(unix)]
+mod tmux;
+#[cfg(windows)]
+#[path = "conpty.rs"]
 mod tmux;
 mod view;
 mod web;
@@ -11,6 +16,7 @@ const USAGE: &str = "claude-hub — persistent Claude Code / shell sessions in t
 
 usage:
   claude-hub serve            run the server (systemd user service)
+  claude-hub serve --background   Windows: start the server without a console window and return
   claude-hub url [base]       print the sign-in link (open once on the laptop); base defaults
                               to $CLAUDE_HUB_URL, else http://claude.localhost
   claude-hub ls               list sessions
@@ -20,13 +26,19 @@ usage:
                               text, JSON, CSV, audio, video) or a directory on the Files page
   claude-hub code [dir]       open a folder/file in VS Code on the browser's machine (Remote-SSH)
   claude-hub copy [file]      show text (file, or stdin) in a popup with a Copy button
-  claude-hub hook <event>     internal: called by Claude Code hooks";
+  claude-hub hook <event>     internal: called by Claude Code hooks
+  claude-hub host <id>        internal (Windows): holds one session's terminal";
 
 fn main() -> anyhow::Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let arg = |i: usize| args.get(i).map(String::as_str);
     match arg(0) {
+        #[cfg(windows)]
+        Some("serve") if arg(1) == Some("--background") => tmux::win::detach_server(),
+        #[cfg(windows)]
+        Some("host") => tmux::host(arg(1).unwrap_or("")),
         Some("serve") => {
+            load_env_file();
             // Sessions must not inherit the environment of a Claude Code process
             // that happened to start the server.
             for (k, _) in std::env::vars() {
@@ -46,7 +58,10 @@ fn main() -> anyhow::Result<()> {
             let base = arg(1)
                 .map(String::from)
                 .or_else(|| std::env::var("CLAUDE_HUB_URL").ok())
-                .unwrap_or_else(|| if paths::port() == 1820 { "http://claude.localhost".into() } else { direct.clone() });
+                .unwrap_or_else(|| {
+                    // On Windows the browser runs on this machine: no tunnel, no port-80 forward.
+                    if paths::port() == 1820 && cfg!(unix) { "http://claude.localhost".into() } else { direct.clone() }
+                });
             let base = base.trim_end_matches('/');
             println!("{base}/?token={token}");
             if base != direct {
@@ -73,7 +88,7 @@ fn main() -> anyhow::Result<()> {
         Some("new") => {
             let launch = match arg(1).unwrap_or("claude") {
                 "shell" => tmux::Launch::Shell,
-                _ => tmux::Launch::Claude { resume: None, cont: false, prompt: String::new() },
+                _ => tmux::Launch::Claude { resume: None, cont: false, prompt: String::new(), initial: String::new() },
             };
             let cwd = match arg(2) {
                 Some(d) => d.to_string(),
@@ -90,11 +105,27 @@ fn main() -> anyhow::Result<()> {
     }
 }
 
+/// `KEY=value` lines from `~/.config/claude-hub/env` (e.g. `CLAUDE_HUB_ROOTS`), for setups
+/// such as a Windows scheduled task that cannot easily pass environment variables. Variables
+/// already set win.
+fn load_env_file() {
+    let Ok(text) = std::fs::read_to_string(paths::config_dir().join("env")) else { return };
+    for line in text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')) {
+        if let Some((k, v)) = line.split_once('=') {
+            let (k, v) = (k.trim(), v.trim().trim_matches('"'));
+            if std::env::var_os(k).is_none() {
+                // SAFETY: single-threaded at this point, before the runtime starts.
+                unsafe { std::env::set_var(k, v) };
+            }
+        }
+    }
+}
+
 /// Ask the running server to show a file (`open`) or open it in VS Code (`code`)
 /// in every connected browser.
 fn send(action: &str, file: &str) -> anyhow::Result<()> {
-    let path = std::fs::canonicalize(file)?;
-    let browsers = post(action, serde_json::json!({ "path": path.to_string_lossy() }))?;
+    let path = std::fs::canonicalize(paths::expand(file))?;
+    let browsers = post(action, serde_json::json!({ "path": paths::display(&path) }))?;
     if browsers > 0 {
         let what = if action == "code" { "sent to VS Code via" } else { "shown in" };
         println!("{what} {browsers} browser window(s): {}", path.display());

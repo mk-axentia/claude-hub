@@ -1,27 +1,38 @@
-//! HTTP + WebSocket server. Binds to localhost only; reach it through an SSH tunnel.
+//! HTTP + WebSocket server. Binds to localhost only; reach it through an SSH tunnel
+//! (Linux) or open it directly on the same machine (Windows).
 
 use crate::{history, paths, ports, prs, tmux, view};
 use axum::{
     Json, Router,
     extract::{
         Path, Query, Request, State, WebSocketUpgrade,
-        ws::{Message, WebSocket},
+        ws::Message,
     },
     http::{HeaderMap, StatusCode, header},
     middleware::{self, Next},
     response::{Html, IntoResponse, Redirect, Response},
     routing::{delete, get, post},
 };
+#[cfg(unix)]
+use axum::extract::ws::WebSocket;
+#[cfg(unix)]
 use futures_util::{SinkExt, StreamExt};
-use portable_pty::{CommandBuilder, PtySize, native_pty_system};
+#[cfg(unix)]
+use portable_pty::{CommandBuilder, native_pty_system};
+use portable_pty::PtySize;
 use serde::{Deserialize, Serialize};
+#[cfg(unix)]
+use std::io::{Read, Write};
 use std::{
     collections::HashSet,
-    io::{Read, Write},
     sync::{Arc, Mutex},
     time::Duration,
 };
-use tokio::sync::{mpsc, watch};
+#[cfg(unix)]
+use tokio::sync::mpsc;
+use tokio::sync::watch;
+#[cfg(windows)]
+use tmux::bridge;
 
 const COOKIE: &str = "claude_hub_token";
 
@@ -199,7 +210,7 @@ async fn auth(State(app): State<App>, req: Request, next: Next) -> Response {
         return (
             StatusCode::UNAUTHORIZED,
             Html("<body style='font-family:sans-serif;background:#111;color:#ddd;padding:2em'>\
-                  <h2>claude-hub</h2><p>Not signed in. On kallerx run <code>claude-hub url</code> \
+                  <h2>claude-hub</h2><p>Not signed in. On the hub's machine run <code>claude-hub url</code> \
                   and open the printed link once.</p></body>"),
         )
             .into_response();
@@ -283,6 +294,9 @@ async fn static_file(Path(file): Path<String>) -> Response {
 // ---------------------------------------------------------------- state
 
 fn hostname() -> String {
+    if let Ok(name) = std::env::var("COMPUTERNAME") {
+        return name.to_lowercase();
+    }
     std::fs::read_to_string("/etc/hostname")
         .map(|h| h.trim().to_string())
         .unwrap_or_else(|_| "host".into())
@@ -312,7 +326,14 @@ fn reap(live: &[tmux::Live]) -> bool {
 
 async fn poll(app: App, tx: watch::Sender<Arc<String>>) {
     let host = hostname();
-    let home = paths::home().to_string_lossy().into_owned();
+    let home = paths::display(&paths::home());
+    let platform = if cfg!(windows) { "windows" } else { "unix" };
+    // Where the new-session dialog starts: the first repo root (never ~ itself, which Claude
+    // Code does not remember trust for).
+    let default_cwd = std::env::var("CLAUDE_HUB_DEFAULT_CWD").unwrap_or_else(|_| {
+        let root = paths::roots().remove(0);
+        if root == paths::home() { "~/hub".into() } else { paths::tilde(&root.to_string_lossy()) }
+    });
     loop {
         let live = tokio::task::spawn_blocking(|| {
             let live = tmux::list();
@@ -360,7 +381,11 @@ async fn poll(app: App, tx: watch::Sender<Arc<String>>) {
             if *p != before {
                 save(&p);
             }
-            serde_json::json!({ "build": build_id(), "host": host, "home": home, "sessions": live, "ended": p.ended, "shown": p.shown }).to_string()
+            serde_json::json!({
+                "build": build_id(), "host": host, "home": home, "platform": platform, "default_cwd": default_cwd,
+                "sessions": live, "ended": p.ended, "shown": p.shown,
+            })
+            .to_string()
         };
         if **tx.borrow() != json {
             tx.send_replace(Arc::new(json));
@@ -433,7 +458,7 @@ struct CreateReq {
 async fn create_session(State(app): State<App>, Json(req): Json<CreateReq>) -> Response {
     let launch = match req.kind.as_str() {
         "shell" => tmux::Launch::Shell,
-        "claude" => tmux::Launch::Claude { resume: req.resume, cont: req.cont, prompt: String::new() },
+        "claude" => tmux::Launch::Claude { resume: req.resume, cont: req.cont, prompt: String::new(), initial: String::new() },
         _ => return err(anyhow::anyhow!("unknown kind")),
     };
     let res = tokio::task::spawn_blocking(move || {
@@ -498,19 +523,20 @@ async fn conversations(Query(q): Query<HistoryQuery>) -> Response {
     Json(list).into_response()
 }
 
-/// Directory suggestions: git repos directly under $HOME plus session cwds.
+/// Directory suggestions: session cwds plus git repos directly under the repo roots ($HOME).
 async fn dirs(State(app): State<App>) -> Response {
     let mut out: Vec<String> = {
         let p = app.persisted.lock().unwrap();
         p.live.iter().map(|s| s.cwd.clone()).chain(p.ended.iter().map(|e| e.cwd.clone())).collect()
     };
-    if let Ok(entries) = std::fs::read_dir(paths::home()) {
+    for root in paths::roots() {
+        let Ok(entries) = std::fs::read_dir(root) else { continue };
         let mut repos: Vec<String> = entries
             .flatten()
             .filter(|e| e.path().join(".git").exists())
             .map(|e| paths::tilde(&e.path().to_string_lossy()))
             .collect();
-        repos.sort();
+        repos.sort_by_key(|r| r.to_lowercase());
         out.extend(repos);
     }
     out.insert(0, "~".into());
@@ -527,6 +553,7 @@ struct TermQuery {
     rows: Option<u16>,
 }
 
+#[cfg(unix)]
 #[derive(Deserialize)]
 struct Control {
     cols: u16,
@@ -548,6 +575,7 @@ async fn term_ws(Path(id): Path<String>, Query(q): Query<TermQuery>, ws: WebSock
 }
 
 /// One tmux client per browser connection. Closing the socket only detaches.
+#[cfg(unix)]
 async fn bridge(socket: WebSocket, id: String, size: PtySize) -> anyhow::Result<()> {
     let pair = native_pty_system().openpty(size)?;
     let mut cmd = CommandBuilder::new("tmux");
@@ -713,7 +741,7 @@ async fn open_file(State(app): State<App>, Json(req): Json<OpenReq>) -> Response
     if !req.session.is_empty() {
         let mut p = app.persisted.lock().unwrap();
         let list = p.shown.entry(req.session.clone()).or_default();
-        let path = path.to_string_lossy().into_owned();
+        let path = paths::display(&path);
         list.retain(|s| s.path != path);
         list.push(Shown { path, at: tmux::now_ms() });
         if list.len() > 50 {
@@ -722,7 +750,7 @@ async fn open_file(State(app): State<App>, Json(req): Json<OpenReq>) -> Response
         save(&p);
         app.kick.notify_one();
     }
-    let msg = serde_json::json!({ "open": { "path": path.to_string_lossy(), "dir": path.is_dir(), "session": req.session } });
+    let msg = serde_json::json!({ "open": { "path": paths::display(&path), "dir": path.is_dir(), "session": req.session } });
     let delivered = app.opens.send(msg.to_string()).unwrap_or(0);
     Json(serde_json::json!({ "browsers": delivered })).into_response()
 }
@@ -763,7 +791,7 @@ async fn open_code(State(app): State<App>, Json(req): Json<OpenReq>) -> Response
     if !path.exists() {
         return err(anyhow::anyhow!("not found: {}", path.display()));
     }
-    let msg = serde_json::json!({ "code": { "path": path.to_string_lossy() } });
+    let msg = serde_json::json!({ "code": { "path": paths::display(&path) } });
     let delivered = app.opens.send(msg.to_string()).unwrap_or(0);
     Json(serde_json::json!({ "browsers": delivered })).into_response()
 }
@@ -820,19 +848,31 @@ async fn pull_requests() -> Response {
     }
 }
 
+#[derive(Deserialize)]
+struct PrSessionReq {
+    #[serde(flatten)]
+    pr: prs::Pr,
+    /// Start with `/code-review` on the PR (findings stay in the session, nothing is posted).
+    #[serde(default)]
+    review: bool,
+}
+
 /// Start a Claude session about one PR: in its local checkout, with the PR in the system prompt
 /// and in the session's links.
-async fn pr_session(State(app): State<App>, Json(pr): Json<prs::Pr>) -> Response {
+async fn pr_session(State(app): State<App>, Json(req): Json<PrSessionReq>) -> Response {
+    let PrSessionReq { pr, review } = req;
     let res = tokio::task::spawn_blocking(move || {
         let dir = prs::local_dir(&pr);
         let cwd = dir.as_ref().map(|(d, _)| d.clone()).unwrap_or_else(|| {
             let hub = paths::home().join("hub");
-            if hub.is_dir() { hub } else { paths::home() }
+            if hub.is_dir() { hub } else { paths::roots().remove(0) }
         });
         let short = pr.repo.rsplit('/').next().unwrap_or(&pr.repo);
         let mark = if pr.source == "github" { '#' } else { '!' };
-        let launch = tmux::Launch::Claude { resume: None, cont: false, prompt: prs::session_prompt(&pr, dir.as_ref()) };
-        let id = tmux::new_session(launch, &format!("{short} {mark}{}", pr.number), &cwd.to_string_lossy())?;
+        let initial = if review { prs::review_command(&pr, dir.as_ref()) } else { String::new() };
+        let launch = tmux::Launch::Claude { resume: None, cont: false, prompt: prs::session_prompt(&pr, dir.as_ref()), initial };
+        let what = if review { "review " } else { "" };
+        let id = tmux::new_session(launch, &format!("{what}{short} {mark}{}", pr.number), &cwd.to_string_lossy())?;
         crate::hook::attach(&id, vec![pr.url.clone()], &pr.title)?;
         anyhow::Ok(id)
     })

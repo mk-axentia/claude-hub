@@ -44,7 +44,7 @@ pub fn list(dir: &Path) -> anyhow::Result<Listing> {
         });
     }
     entries.sort_by(|a, b| b.dir.cmp(&a.dir).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())));
-    let path = dir.to_string_lossy().into_owned();
+    let path = crate::paths::display(dir);
     Ok(Listing { display: crate::paths::tilde(&path), path, entries })
 }
 

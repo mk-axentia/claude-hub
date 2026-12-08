@@ -1,7 +1,49 @@
 use std::path::PathBuf;
 
 pub fn home() -> PathBuf {
-    PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| "/".into()))
+    // Windows: USERPROFILE (HOME is only set inside Git Bash, as /c/Users/...).
+    #[cfg(windows)]
+    let var = std::env::var("USERPROFILE");
+    #[cfg(not(windows))]
+    let var = std::env::var("HOME");
+    PathBuf::from(var.unwrap_or_else(|_| "/".into()))
+}
+
+/// Where new sessions and the PR checkout search look for git repositories: the folders in
+/// `CLAUDE_HUB_ROOTS` (`;`-separated on Windows, `:` elsewhere), else the home directory.
+pub fn roots() -> Vec<PathBuf> {
+    let sep = if cfg!(windows) { ';' } else { ':' };
+    let list: Vec<PathBuf> = std::env::var("CLAUDE_HUB_ROOTS")
+        .unwrap_or_default()
+        .split(sep)
+        .map(str::trim)
+        .filter(|r| !r.is_empty())
+        .map(expand)
+        .filter(|r| r.is_dir())
+        .collect();
+    if list.is_empty() { vec![home()] } else { list }
+}
+
+/// A path as the browser sees it: `/` separators on every platform (Windows accepts them).
+pub fn display(path: &std::path::Path) -> String {
+    let s = path.to_string_lossy();
+    if cfg!(windows) {
+        // canonicalize() gives verbatim paths (\\?\C:\...), which other programs reject.
+        s.strip_prefix(r"\\?\").unwrap_or(&s).replace('\\', "/")
+    } else {
+        s.into_owned()
+    }
+}
+
+/// `program` ready to run from the hub. On Windows, `az`/`code` are `.cmd` scripts, which
+/// Rust only runs when named with their extension.
+pub fn command(program: &str) -> std::process::Command {
+    #[cfg(windows)]
+    let program = match program {
+        "az" | "code" => format!("{program}.cmd"),
+        p => p.to_string(),
+    };
+    std::process::Command::new(program)
 }
 
 pub fn config_dir() -> PathBuf {
@@ -16,6 +58,14 @@ pub fn token_file() -> PathBuf {
     config_dir().join("token")
 }
 
+/// Windows: one folder per live session (metadata files, written by the hub, the session's
+/// holder process and Claude hooks).
+#[cfg(windows)]
+pub fn sessions_dir() -> PathBuf {
+    home().join(".local/state/claude-hub/sessions")
+}
+
+#[cfg_attr(windows, allow(dead_code))]
 pub fn tmux_conf() -> PathBuf {
     config_dir().join("tmux.conf")
 }
@@ -38,19 +88,30 @@ pub fn port() -> u16 {
         .unwrap_or(1820)
 }
 
-/// `/home/mk/foo` -> `~/foo`
+/// `/home/mk/foo` -> `~/foo` (Windows: `C:\Users\mk\foo` -> `~/foo`, any case or separator)
 pub fn tilde(path: &str) -> String {
-    let home = home();
-    let home = home.to_string_lossy();
-    match path.strip_prefix(home.as_ref()) {
+    let path = display(std::path::Path::new(path));
+    let home = display(&home());
+    let rest = if cfg!(windows) {
+        path.get(..home.len()).filter(|p| p.eq_ignore_ascii_case(&home)).map(|_| &path[home.len()..])
+    } else {
+        path.strip_prefix(home.as_str())
+    };
+    match rest {
         Some("") => "~".into(),
         Some(rest) if rest.starts_with('/') => format!("~{rest}"),
-        _ => path.into(),
+        _ => path,
     }
 }
 
-/// `~/foo` -> `/home/mk/foo`
+/// `~/foo` -> `/home/mk/foo` (Windows: also Git Bash's `/c/foo` -> `C:/foo`)
 pub fn expand(path: &str) -> PathBuf {
+    if cfg!(windows) {
+        let b = path.as_bytes();
+        if b.len() >= 2 && b[0] == b'/' && b[1].is_ascii_alphabetic() && (b.len() == 2 || b[2] == b'/') {
+            return PathBuf::from(format!("{}:/{}", path[1..2].to_uppercase(), path.get(3..).unwrap_or("")));
+        }
+    }
     match path.strip_prefix('~') {
         Some(rest) if rest.trim_matches('/').is_empty() => home(),
         Some(rest) => home().join(rest.trim_start_matches('/')),
@@ -70,7 +131,6 @@ pub fn proxy_key() -> anyhow::Result<String> {
 }
 
 fn secret(path: &std::path::Path) -> anyhow::Result<String> {
-    use std::os::unix::fs::OpenOptionsExt;
     if let Ok(t) = std::fs::read_to_string(path) {
         let t = t.trim().to_string();
         if t.len() >= 32 {
@@ -79,12 +139,12 @@ fn secret(path: &std::path::Path) -> anyhow::Result<String> {
     }
     std::fs::create_dir_all(config_dir())?;
     let t = random_hex(32);
-    let mut f = std::fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(0o600)
-        .open(path)?;
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    // Windows: the user profile is already private to the user.
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let mut f = options.open(path)?;
     std::io::Write::write_all(&mut f, t.as_bytes())?;
     Ok(t)
 }
