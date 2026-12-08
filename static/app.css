@@ -101,6 +101,10 @@ dialog h3 { margin: 0 0 12px; }
 .actions { display: flex; justify-content: flex-end; gap: 8px; }
 .err { color: var(--err); min-height: 1em; margin: 0 0 8px; }
 dialog.shell .claude-only { display: none; }
+#copy { width: min(820px, calc(100vw - 32px)); }
+#copy-text { font: 13px ui-monospace, "Cascadia Mono", Consolas, monospace; background: var(--bg);
+  border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; margin: 0 0 12px;
+  max-height: 60vh; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
 
 .only-narrow { display: none; }
 @media (max-width: 760px) {

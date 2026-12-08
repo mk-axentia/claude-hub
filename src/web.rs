@@ -99,6 +99,7 @@ pub async fn serve() -> anyhow::Result<()> {
         .route("/api/file", get(file))
         .route("/api/open", post(open_file))
         .route("/api/code", post(open_code))
+        .route("/api/copy", post(copy_text))
         .route("/api/ls", get(list_dir))
         .route("/api/view", get(view_file))
         .route("/manifest.webmanifest", get(|| async { asset("manifest.webmanifest") }))
@@ -730,6 +731,20 @@ async fn open_code(State(app): State<App>, Json(req): Json<OpenReq>) -> Response
         return err(anyhow::anyhow!("not found: {}", path.display()));
     }
     let msg = serde_json::json!({ "code": { "path": path.to_string_lossy() } });
+    let delivered = app.opens.send(msg.to_string()).unwrap_or(0);
+    Json(serde_json::json!({ "browsers": delivered })).into_response()
+}
+
+#[derive(Deserialize)]
+struct CopyReq {
+    text: String,
+    #[serde(default)]
+    session: String,
+}
+
+/// `claude-hub copy`: show text in a popup with a Copy button.
+async fn copy_text(State(app): State<App>, Json(req): Json<CopyReq>) -> Response {
+    let msg = serde_json::json!({ "copy": { "text": req.text, "session": req.session } });
     let delivered = app.opens.send(msg.to_string()).unwrap_or(0);
     Json(serde_json::json!({ "browsers": delivered })).into_response()
 }

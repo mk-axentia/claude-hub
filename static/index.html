@@ -83,6 +83,15 @@
   <div class="actions"><button class="primary" onclick="this.closest('dialog').close()">Close</button></div>
 </dialog>
 
+<dialog id="copy">
+  <h3 id="copy-title">Copy</h3>
+  <pre id="copy-text"></pre>
+  <div class="actions">
+    <button onclick="this.closest('dialog').close()">Close</button>
+    <button class="primary" id="copy-btn">Copy</button>
+  </div>
+</dialog>
+
 <dialog id="dlg">
   <form method="dialog" id="dlg-form">
     <h3>New session</h3>

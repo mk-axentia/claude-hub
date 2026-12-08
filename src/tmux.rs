@@ -210,7 +210,9 @@ this host directly. To show the user a file, run `claude-hub open <path>`: it re
 preview panel - images, PDF, HTML, Markdown (rendered), text/code/logs, JSON, CSV/TSV, audio and \
 video. `claude-hub open <dir>` shows a directory in the file browser. When the user asks to open a \
 repo or folder in VS Code, run `claude-hub code <dir>`: it opens VS Code on their computer via \
-Remote-SSH. Files the user pastes or drops arrive under ~/.cache/claude-hub/uploads/.";
+Remote-SSH. Whenever you give the user text to paste somewhere (a command, config, message), \
+also pipe it to `claude-hub copy` (or `claude-hub copy <file>`): it pops up with a Copy button, \
+since copying from the terminal is awkward. Files the user pastes or drops arrive under ~/.cache/claude-hub/uploads/.";
 
 pub enum Launch {
     Shell,

@@ -22,6 +22,7 @@ function connectEvents() {
     const msg = JSON.parse(e.data);
     if (msg.open) { openFor(msg.open.session, msg.open.path, msg.open.dir); return; }
     if (msg.code) { codeRequest(msg.code.path); return; }
+    if (msg.copy) { showCopy(msg.copy.text, msg.copy.session); return; }
     state = msg;
     onState();
   };
@@ -441,6 +442,24 @@ function showKeys() {
 }
 $('#keys-btn').onclick = showKeys;
 $('#keys').addEventListener('close', () => terms.get(current)?.term.focus());
+
+/** `claude-hub copy`: show the text with a Copy button (Esc or Copy closes it). */
+function showCopy(text, sid) {
+  const name = state.sessions?.find((s) => s.id === sid)?.name;
+  $('#copy-title').textContent = name ? `Copy from ${name}` : 'Copy';
+  $('#copy-text').textContent = text;
+  const d = $('#copy');
+  if (!d.open) d.showModal();
+  $('#copy-btn').focus();
+}
+$('#copy-btn').onclick = async () => {
+  try {
+    await navigator.clipboard.writeText($('#copy-text').textContent);
+    $('#copy').close();
+    toast('Copied');
+  } catch (e) { toast(`Copy failed: ${e.message}`, true); }
+};
+$('#copy').addEventListener('close', () => terms.get(current)?.term.focus());
 
 function globalShortcut(e) {
   if (e.type === 'keydown' && e.code === 'F1' && !e.ctrlKey && !e.altKey) { showKeys(); return true; }

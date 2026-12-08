@@ -88,6 +88,7 @@ claude-hub attach <name|id>     attach in a terminal (e.g. over plain ssh)
 claude-hub new [claude|shell] [dir]
 claude-hub open <file|dir>      show a file in the preview / a folder in the file browser
 claude-hub code [dir]           open in VS Code on the laptop (Remote-SSH)
+claude-hub copy [file]          pop up text (file or stdin) with a Copy button
 ```
 
 ## Security

@@ -16,6 +16,7 @@ usage:
   claude-hub open <file|dir>  show a file in the browser preview (images, PDF, HTML, Markdown,
                               text, JSON, CSV, audio, video) or a directory in the file browser
   claude-hub code [dir]       open a folder/file in VS Code on the browser's machine (Remote-SSH)
+  claude-hub copy [file]      show text (file, or stdin) in a popup with a Copy button
   claude-hub hook <event>     internal: called by Claude Code hooks";
 
 fn main() -> anyhow::Result<()> {
@@ -43,6 +44,7 @@ fn main() -> anyhow::Result<()> {
             None => anyhow::bail!("usage: claude-hub open <file|dir>"),
         },
         Some("code") => send("code", arg(1).unwrap_or(".")),
+        Some("copy") => copy(arg(1)),
         Some("ls") => {
             for s in tmux::list() {
                 println!("{:<8} {:<7} {:<9} {:<24} {}", s.id, s.kind, s.status, s.name, s.cwd);
@@ -77,18 +79,46 @@ fn main() -> anyhow::Result<()> {
 /// in every connected browser.
 fn send(action: &str, file: &str) -> anyhow::Result<()> {
     let path = std::fs::canonicalize(file)?;
-    let body = serde_json::json!({
-        "path": path.to_string_lossy(),
-        "session": std::env::var("HUB_ID").unwrap_or_default(),
-    })
-    .to_string();
-    let out = std::process::Command::new("curl")
+    let browsers = post(action, serde_json::json!({ "path": path.to_string_lossy() }))?;
+    if browsers > 0 {
+        let what = if action == "code" { "sent to VS Code via" } else { "shown in" };
+        println!("{what} {browsers} browser window(s): {}", path.display());
+    }
+    Ok(())
+}
+
+/// `claude-hub copy [file]`: show the text (file, or stdin) in a copy popup.
+fn copy(file: Option<&str>) -> anyhow::Result<()> {
+    let text = match file {
+        Some(f) => std::fs::read_to_string(f)?,
+        None => std::io::read_to_string(std::io::stdin())?,
+    };
+    let browsers = post("copy", serde_json::json!({ "text": text }))?;
+    if browsers > 0 {
+        println!("copy popup shown in {browsers} browser window(s)");
+    }
+    Ok(())
+}
+
+/// POST `body` (plus this session's `HUB_ID`) to `/api/<action>`; returns how many
+/// browsers got it, warning when none did.
+fn post(action: &str, mut body: serde_json::Value) -> anyhow::Result<u64> {
+    body["session"] = std::env::var("HUB_ID").unwrap_or_default().into();
+    let mut child = std::process::Command::new("curl")
         .args(["-sS", "--fail-with-body", "-m", "5", "-H", "Content-Type: application/json"])
         .arg("-H")
         .arg(format!("Authorization: Bearer {}", paths::token()?))
-        .args(["--data-binary", &body])
+        .args(["--data-binary", "@-"])
         .arg(format!("http://127.0.0.1:{}/api/{action}", paths::port()))
-        .output()?;
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()?;
+    {
+        use std::io::Write;
+        child.stdin.take().expect("piped").write_all(body.to_string().as_bytes())?;
+    }
+    let out = child.wait_with_output()?;
     let text = String::from_utf8_lossy(&out.stdout);
     if !out.status.success() {
         anyhow::bail!("hub refused: {}{}", text, String::from_utf8_lossy(&out.stderr));
@@ -99,9 +129,6 @@ fn send(action: &str, file: &str) -> anyhow::Result<()> {
         .unwrap_or(0);
     if browsers == 0 {
         eprintln!("no browser connected to the hub; nothing shown");
-    } else {
-        let what = if action == "code" { "sent to VS Code via" } else { "shown in" };
-        println!("{what} {browsers} browser window(s): {}", path.display());
     }
-    Ok(())
+    Ok(browsers)
 }
