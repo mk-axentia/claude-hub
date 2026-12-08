@@ -87,6 +87,12 @@ fn hooks_settings() -> anyhow::Result<String> {
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct Link {
+    pub url: String,
+    pub title: String,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct Live {
     pub id: String,
     pub name: String,
@@ -103,8 +109,8 @@ pub struct Live {
     pub reason: String,
     /// Claude session this shell belongs to (companion shell), if any.
     pub parent: String,
-    /// Pull request URLs seen in this session's tool output, oldest first.
-    pub prs: Vec<String>,
+    /// Links worked on in this session (PRs, artifacts), oldest first.
+    pub links: Vec<Link>,
 }
 
 const FIELDS: &[&str] = &[
@@ -122,7 +128,7 @@ const FIELDS: &[&str] = &[
     "window_activity",
     "@hub_reason",
     "@hub_parent",
-    "@hub_prs",
+    "@hub_links",
 ];
 
 pub fn list() -> Vec<Live> {
@@ -171,7 +177,7 @@ pub fn list() -> Vec<Live> {
                 activity: num(f[11]) * 1000,
                 reason: f[12].into(),
                 parent: f[13].into(),
-                prs: f[14].split_whitespace().map(String::from).collect(),
+                links: crate::hook::parse_links(f[14]).into_iter().map(|(url, title)| Link { url, title }).collect(),
             })
         })
         .collect();

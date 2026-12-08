@@ -154,7 +154,7 @@ function render() {
       el('div', { class: 'txt' },
         el('div', { class: 'name', ondblclick: (e) => { e.stopPropagation(); rename(s); } }, s.name,
           s.id !== current && shown(s.id).length ? el('span', { class: 'clip', title: 'Files shown in this session' }, ` 📎${shown(s.id).length}`) : '',
-          s.id !== current && s.prs?.length ? el('span', { class: 'clip', title: 'Pull requests in this session' }, ` 🔀${s.prs.length}`) : ''),
+          ...(s.id !== current ? linkCounts(s.links) : [])),
         el('div', { class: 'sub' }, sub)),
       el('div', { class: 'meta' },
         badge || el('span', { class: 'age' }, s.kind === 'claude' ? age(s.since) : ''),
@@ -168,7 +168,7 @@ function render() {
     );
     list.append(item);
     if (s.id === current && shown(s.id).length) list.append(shownList(s.id));
-    if (s.id === current && s.prs?.length) list.append(prList(s.prs));
+    if (s.id === current && s.links?.length) list.append(linkList(s.links));
   };
   if (claude.length) { list.append(el('div', { class: 'group' }, 'Claude')); claude.forEach(row); }
   if (shells.length) { list.append(el('div', { class: 'group' }, 'Shells')); shells.forEach(row); }
@@ -855,11 +855,29 @@ function shownList(id) {
   return box;
 }
 
-/** Pull requests seen in the current session's tool output, newest first, under it in the sidebar. */
-function prList(prs) {
-  return el('div', { class: 'shown-side prs' }, ...[...prs].reverse().map((url) => el('a', {
-    class: 'sf', href: url, target: '_blank', rel: 'noopener', title: url,
-  }, `🔀 ${prLabel(url)}`)));
+/** Kind of a session link: 'pr' or 'artifact'. */
+function linkKind(url) {
+  return /^https:\/\/claude\.ai\//.test(url) ? 'artifact' : 'pr';
+}
+
+const LINK_ICON = { pr: '🔀', artifact: '✦' };
+
+/** PRs and artifacts worked on in the current session, newest first, under it in the sidebar. */
+function linkList(links) {
+  return el('div', { class: 'shown-side links' }, ...[...links].reverse().map(({ url, title }) => {
+    const kind = linkKind(url);
+    const label = kind === 'pr' ? prLabel(url) : title || 'artifact';
+    return el('a', { class: 'sf', href: url, target: '_blank', rel: 'noopener', title: title ? `${title}\n${url}` : url },
+      `${LINK_ICON[kind]} ${label}`);
+  }));
+}
+
+/** " 🔀2 ✦1" badges for a session that is not on screen. */
+function linkCounts(links = []) {
+  return ['pr', 'artifact'].map((kind) => {
+    const n = links.filter((l) => linkKind(l.url) === kind).length;
+    return n ? el('span', { class: 'clip', title: kind === 'pr' ? 'Pull requests worked on' : 'Artifacts published' }, ` ${LINK_ICON[kind]}${n}`) : '';
+  });
 }
 
 /** "repo #12" (GitHub) or "repo !4928" (Azure DevOps). */

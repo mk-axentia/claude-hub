@@ -56,8 +56,12 @@ closing the browser does not affect the sessions; reopen the page and they are t
   so are the pull requests worked on in it: GitHub or Azure DevOps PR links in the
   output of a command acting on a PR (`gh pr create|view|edit|merge|comment|review…`,
   `az repos pr create|show|update…`, or a `*pull_request*` MCP tool other than list/search)
-  are picked up by the PostToolUse hook and stored on the session (`@hub_prs`, last 20).
-  Listings and searches are ignored. Other sessions show a 📎/🔀 count.
+  are picked up by the PostToolUse hook, and so are GitHub PRs named in the command itself
+  (`gh pr <verb> <n> [-R owner/repo]`, repo otherwise from the origin remote of the
+  directory it runs in, or `gh api …repos/<o>/<r>/pulls/<n>…`). So are claude.ai artifacts published from the
+  session (Artifact tool `publish`, Claude Docs `batch`/`update`), labelled with the
+  page's `<title>`. Stored on the session as `@hub_links` (tab-separated `<url> <title>`,
+  last 30). Listings and searches are ignored. Other sessions show a 📎/🔀/✦ count.
 - Files tab: browse folders (starts at the current session's directory), click to
   preview. **VS Code** opens a folder/file on the laptop via Remote-SSH
   (`vscode://vscode-remote/ssh-remote+<host>/path`; host defaults to this machine's
