@@ -24,6 +24,13 @@ pub fn hooks_settings() -> PathBuf {
     config_dir().join("hooks.json")
 }
 
+/// Claude sessions waiting on the user longer than this are closed
+/// (CLAUDE_HUB_IDLE_HOURS, default 4; 0 disables).
+pub fn idle_limit_ms() -> u64 {
+    let hours: f64 = std::env::var("CLAUDE_HUB_IDLE_HOURS").ok().and_then(|h| h.parse().ok()).unwrap_or(4.0);
+    (hours.max(0.0) * 3_600_000.0) as u64
+}
+
 pub fn port() -> u16 {
     std::env::var("CLAUDE_HUB_PORT")
         .ok()

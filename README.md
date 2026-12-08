@@ -19,22 +19,48 @@ closing the browser does not affect the sessions; reopen the page and they are t
 - Sessions start via `fish -l`, so they get your normal environment (ssh-agent, PATH).
 - When a Claude session ends (or the machine reboots) it moves to **Ended** with a
   Resume button (`claude --resume <id>` in the same directory).
+- A Claude session that has waited on you (finished, question, permission) for more
+  than 4 hours is closed and moves to Ended. Sessions still working and shells are
+  never closed. `CLAUDE_HUB_IDLE_HOURS` in the service changes the limit (0 = off).
 
 ## Browser
 
-- Sidebar: Claude sessions and shells with live status. Orange = needs permission,
-  green = done/your turn, blue pulse = working. Desktop notification when a session
-  in the background finishes or needs you.
+- Installable as an app (Chrome/Edge: install icon in the address bar) with its own
+  window and taskbar badge.
+- Sidebar: Claude sessions and shells with live status. Orange = needs you
+  (permission, question or plan approval), green = done/your turn, blue pulse =
+  working. **Auto-next** (sidebar toggle): after you answer the session you are in,
+  jump to the session that has waited longest for you. Desktop notification when a session finishes or needs you and the window
+  is not focused (only while the page/app window is open; no web push).
 - `+ Claude` / `+ Shell`: pick directory, optional name, and for Claude a new,
   continued or older conversation to resume.
-- Keys: Alt+1‥9 switch, Alt+Shift+↑/↓ previous/next, Alt+Shift+N new Claude,
-  Alt+Shift+T new shell, Shift+Enter newline in Claude, Ctrl+V paste,
+- Keys (F1 or the sidebar button shows them all): Alt+1‥9 switch, Alt+Shift+↑/↓ previous/next, Alt+Shift+N new Claude,
+  Alt+Shift+T new shell, Alt+Shift+F files, Alt+Shift+J next session waiting for you,
+  Alt+Shift+A toggle Auto-next, Ctrl+` session shell, Shift+Enter newline in Claude, Ctrl+V paste,
   Ctrl+C copies when text is selected, Ctrl+= / Ctrl+- font size. Double-click a name
   to rename it. Mouse wheel scrolls back (tmux); drag selects and copies to the
   laptop clipboard; Shift+drag uses the browser's own selection.
-- Files: paths to images/PDF/HTML/video printed in a terminal are clickable and open
-  in the preview panel. `claude-hub open <file>` shows a file from any shell; Claude
-  sessions started by the hub are told to use it. Paste or drop a file (e.g. a
+- Session shell: Ctrl+` (or `>_` on a Claude session in the sidebar) opens a shell
+  drawer under that Claude session, started in its directory. Each Claude session
+  has its own; Ctrl+` again focuses it / closes the drawer (the shell keeps running).
+  It is not listed with the other shells and is closed when its Claude session ends.
+- Files: paths to images, PDF, HTML, Markdown, text/code, JSON, CSV/TSV, audio and
+  video printed in a terminal are clickable and open in the preview panel (Markdown
+  and text are rendered server-side). `claude-hub open <file|dir>` shows a file or a
+  folder from any shell; Claude sessions started by the hub are told to use it.
+- The side panel is per session: each session keeps its own preview, history and
+  folder, restored when you switch to it or reload the page. A file shown from a
+  session you are not looking at waits there instead of popping up. **☰** in the
+  Preview tab lists everything shown in that session (kept until it ends).
+- The current session's shown files are also listed under it in the sidebar, and
+  so are pull requests: any GitHub or Azure DevOps PR link that appears in a tool's
+  output (e.g. `gh pr create`) is picked up by the PostToolUse hook and stored on
+  the session (`@hub_prs`, last 20). Other sessions show a 📎/🔀 count.
+- Files tab: browse folders (starts at the current session's directory), click to
+  preview. **VS Code** opens a folder/file on the laptop via Remote-SSH
+  (`vscode://vscode-remote/ssh-remote+<host>/path`; host defaults to this machine's
+  hostname, Shift+click the button to change it). `claude-hub code [dir]` asks the
+  browser to do the same (asks with a button if the browser blocks the launch). Paste or drop a file (e.g. a
   screenshot) into the page to upload it to `~/.cache/claude-hub/uploads/` and
   insert its path. Claude Code then attaches it like a dropped image.
 
@@ -54,7 +80,8 @@ closing the browser does not affect the sessions; reopen the page and they are t
 claude-hub ls                   list sessions
 claude-hub attach <name|id>     attach in a terminal (e.g. over plain ssh)
 claude-hub new [claude|shell] [dir]
-claude-hub open <file>          show a file in the browser preview
+claude-hub open <file|dir>      show a file in the preview / a folder in the file browser
+claude-hub code [dir]           open in VS Code on the laptop (Remote-SSH)
 ```
 
 ## Security
@@ -62,12 +89,14 @@ claude-hub open <file>          show a file in the browser preview
 The page gives a full shell as you. It binds to localhost, needs the token cookie,
 rejects non-localhost `Host` headers (DNS rebinding) and cross-origin requests, and
 serves previewed files with `Content-Security-Policy: sandbox` so an HTML/SVG file
-cannot call the API. Do not expose port 1820 on the LAN.
+cannot call the API (PDFs excepted: Chrome's viewer refuses to run sandboxed).
+Rendered previews (`/api/view`) allow no scripts at all. The web manifest, service
+worker and icons are served without login; they contain nothing private. Do not expose port 1820 on the LAN.
 
 ## Development
 
 ```
-cargo build --release
+cargo build --release     # needs Rust >= 1.85 (edition 2024); on kallerx use the rustup stable toolchain
 install -m755 target/release/claude-hub ~/.local/bin/claude-hub.new && mv ~/.local/bin/claude-hub.new ~/.local/bin/claude-hub
 systemctl --user restart claude-hub     # sessions survive
 ```

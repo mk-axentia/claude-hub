@@ -1,6 +1,6 @@
 //! HTTP + WebSocket server. Binds to localhost only; reach it through an SSH tunnel.
 
-use crate::{history, paths, tmux};
+use crate::{history, paths, tmux, view};
 use axum::{
     Json, Router,
     extract::{
@@ -38,6 +38,15 @@ struct App {
 struct Persisted {
     live: Vec<Seen>,
     ended: Vec<Ended>,
+    /// Files shown with `claude-hub open`, per hub session id (newest last).
+    #[serde(default)]
+    shown: std::collections::BTreeMap<String, Vec<Shown>>,
+}
+
+#[derive(Serialize, Deserialize, Clone, PartialEq)]
+struct Shown {
+    path: String,
+    at: u64,
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq)]
@@ -89,6 +98,11 @@ pub async fn serve() -> anyhow::Result<()> {
         .route("/api/term/{id}", get(term_ws))
         .route("/api/file", get(file))
         .route("/api/open", post(open_file))
+        .route("/api/code", post(open_code))
+        .route("/api/ls", get(list_dir))
+        .route("/api/view", get(view_file))
+        .route("/manifest.webmanifest", get(|| async { asset("manifest.webmanifest") }))
+        .route("/sw.js", get(|| async { asset("sw.js") }))
         .route(
             "/api/upload",
             post(upload).layer(axum::extract::DefaultBodyLimit::max(MAX_FILE)),
@@ -123,6 +137,14 @@ fn eq_ct(a: &str, b: &str) -> bool {
     a.len() == b.len() && a.bytes().zip(b.bytes()).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
 
+const PUBLIC: &[&str] = &[
+    "/manifest.webmanifest",
+    "/sw.js",
+    "/static/favicon.svg",
+    "/static/icon-192.png",
+    "/static/icon-512.png",
+];
+
 async fn auth(State(app): State<App>, req: Request, next: Next) -> Response {
     let headers = req.headers();
     let host = headers.get(header::HOST).and_then(|h| h.to_str().ok()).unwrap_or("");
@@ -135,6 +157,10 @@ async fn auth(State(app): State<App>, req: Request, next: Next) -> Response {
         if origin != format!("http://{host}") {
             return (StatusCode::FORBIDDEN, "forbidden origin").into_response();
         }
+    }
+    // The manifest is fetched without cookies; these assets hold nothing private.
+    if PUBLIC.contains(&req.uri().path()) {
+        return next.run(req).await;
     }
     if req.uri().path() == "/" {
         if let Some(t) = req
@@ -188,6 +214,10 @@ embedded! {
     "app.js" => "text/javascript; charset=utf-8",
     "app.css" => "text/css; charset=utf-8",
     "favicon.svg" => "image/svg+xml",
+    "icon-192.png" => "image/png",
+    "icon-512.png" => "image/png",
+    "manifest.webmanifest" => "application/manifest+json",
+    "sw.js" => "text/javascript; charset=utf-8",
     "vendor/xterm.js" => "text/javascript; charset=utf-8",
     "vendor/xterm.css" => "text/css; charset=utf-8",
     "vendor/addon-fit.js" => "text/javascript; charset=utf-8",
@@ -224,10 +254,38 @@ fn hostname() -> String {
         .unwrap_or_else(|_| "host".into())
 }
 
+/// Close Claude sessions that have waited on the user longer than the idle limit
+/// (they land in "Ended" and can be resumed), and companion shells whose Claude
+/// session is gone.
+fn reap(live: &[tmux::Live]) -> bool {
+    let limit = paths::idle_limit_ms();
+    let now = tmux::now_ms();
+    let ids: HashSet<&str> = live.iter().map(|s| s.id.as_str()).collect();
+    let mut killed = false;
+    for s in live {
+        if !s.parent.is_empty() && !ids.contains(s.parent.as_str()) {
+            killed |= tmux::kill(&s.id).is_ok();
+            continue;
+        }
+        let waiting_on_user = matches!(s.status.as_str(), "idle" | "waiting");
+        if limit > 0 && s.kind == "claude" && waiting_on_user && s.since > 0 && now.saturating_sub(s.since) > limit {
+            eprintln!("closing {} ({}): no answer for {} min", s.id, s.name, (now - s.since) / 60_000);
+            killed |= tmux::kill(&s.id).is_ok();
+        }
+    }
+    killed
+}
+
 async fn poll(app: App, tx: watch::Sender<Arc<String>>) {
     let host = hostname();
+    let home = paths::home().to_string_lossy().into_owned();
     loop {
-        let live = tokio::task::spawn_blocking(tmux::list).await.unwrap_or_default();
+        let live = tokio::task::spawn_blocking(|| {
+            let live = tmux::list();
+            if reap(&live) { tmux::list() } else { live }
+        })
+        .await
+        .unwrap_or_default();
         let json = {
             let mut p = app.persisted.lock().unwrap();
             let before = p.clone();
@@ -252,6 +310,7 @@ async fn poll(app: App, tx: watch::Sender<Arc<String>>) {
                 );
             }
             p.ended.retain(|e| !live_sids.contains(e.claude_sid.as_str()));
+            p.shown.retain(|id, _| ids.contains(id.as_str()));
             p.ended.truncate(40);
             p.live = live
                 .iter()
@@ -267,7 +326,7 @@ async fn poll(app: App, tx: watch::Sender<Arc<String>>) {
             if *p != before {
                 save(&p);
             }
-            serde_json::json!({ "host": host, "sessions": live, "ended": p.ended }).to_string()
+            serde_json::json!({ "host": host, "home": home, "sessions": live, "ended": p.ended, "shown": p.shown }).to_string()
         };
         if **tx.borrow() != json {
             tx.send_replace(Arc::new(json));
@@ -332,6 +391,9 @@ struct CreateReq {
     resume: Option<String>,
     #[serde(default)]
     cont: bool,
+    /// Claude session id this shell belongs to (companion shell).
+    #[serde(default)]
+    parent: String,
 }
 
 async fn create_session(State(app): State<App>, Json(req): Json<CreateReq>) -> Response {
@@ -340,7 +402,14 @@ async fn create_session(State(app): State<App>, Json(req): Json<CreateReq>) -> R
         "claude" => tmux::Launch::Claude { resume: req.resume, cont: req.cont },
         _ => return err(anyhow::anyhow!("unknown kind")),
     };
-    let res = tokio::task::spawn_blocking(move || tmux::new_session(launch, &req.name, &req.cwd)).await;
+    let res = tokio::task::spawn_blocking(move || {
+        let id = tmux::new_session(launch, &req.name, &req.cwd)?;
+        if !req.parent.is_empty() {
+            tmux::set_option(&id, "@hub_parent", &req.parent)?;
+        }
+        Ok(id)
+    })
+    .await;
     app.kick.notify_one();
     match res {
         Ok(Ok(id)) => Json(serde_json::json!({ "id": id })).into_response(),
@@ -539,6 +608,12 @@ fn mime_for(path: &std::path::Path) -> &'static str {
         "html" | "htm" => "text/html; charset=utf-8",
         "mp4" => "video/mp4",
         "webm" => "video/webm",
+        "mov" => "video/quicktime",
+        "mp3" => "audio/mpeg",
+        "wav" => "audio/wav",
+        "ogg" | "oga" => "audio/ogg",
+        "m4a" => "audio/mp4",
+        "flac" => "audio/flac",
         "json" => "application/json; charset=utf-8",
         _ => "text/plain; charset=utf-8",
     }
@@ -571,12 +646,14 @@ async fn file(Query(q): Query<FileQuery>) -> Response {
     if meta.len() as usize > MAX_FILE {
         return (StatusCode::PAYLOAD_TOO_LARGE, "file too large").into_response();
     }
+    // Chrome's PDF viewer will not run in a CSP sandbox; it never scripts the embedding page.
+    let csp = if mime_for(&path) == "application/pdf" { "" } else { "sandbox allow-scripts allow-popups" };
     match tokio::fs::read(&path).await {
         Ok(body) => (
             [
                 (header::CONTENT_TYPE, mime_for(&path)),
                 (header::CACHE_CONTROL, "no-cache"),
-                (header::CONTENT_SECURITY_POLICY, "sandbox allow-scripts allow-popups"),
+                (header::CONTENT_SECURITY_POLICY, csp),
                 (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
             ],
             body,
@@ -596,10 +673,22 @@ struct OpenReq {
 /// `claude-hub open <file>`: show a file in the browser's preview panel.
 async fn open_file(State(app): State<App>, Json(req): Json<OpenReq>) -> Response {
     let path = resolve(&req.path, None);
-    if !path.is_file() {
-        return err(anyhow::anyhow!("not a file: {}", path.display()));
+    if !path.exists() {
+        return err(anyhow::anyhow!("not found: {}", path.display()));
     }
-    let msg = serde_json::json!({ "open": { "path": path.to_string_lossy(), "session": req.session } });
+    if !req.session.is_empty() {
+        let mut p = app.persisted.lock().unwrap();
+        let list = p.shown.entry(req.session.clone()).or_default();
+        let path = path.to_string_lossy().into_owned();
+        list.retain(|s| s.path != path);
+        list.push(Shown { path, at: tmux::now_ms() });
+        if list.len() > 50 {
+            list.remove(0);
+        }
+        save(&p);
+        app.kick.notify_one();
+    }
+    let msg = serde_json::json!({ "open": { "path": path.to_string_lossy(), "dir": path.is_dir(), "session": req.session } });
     let delivered = app.opens.send(msg.to_string()).unwrap_or(0);
     Json(serde_json::json!({ "browsers": delivered })).into_response()
 }
@@ -630,6 +719,47 @@ async fn upload(Query(q): Query<UploadQuery>, body: axum::body::Bytes) -> Respon
     let path = dir.join(format!("{stamp}-{}-{}", paths::random_hex(2), clean.trim_start_matches('.')));
     match tokio::fs::write(&path, &body).await {
         Ok(()) => Json(serde_json::json!({ "path": path.to_string_lossy() })).into_response(),
+        Err(e) => err(e.into()),
+    }
+}
+
+/// `claude-hub code <dir>`: ask the browser to open the path in VS Code (Remote-SSH).
+async fn open_code(State(app): State<App>, Json(req): Json<OpenReq>) -> Response {
+    let path = resolve(&req.path, None);
+    if !path.exists() {
+        return err(anyhow::anyhow!("not found: {}", path.display()));
+    }
+    let msg = serde_json::json!({ "code": { "path": path.to_string_lossy() } });
+    let delivered = app.opens.send(msg.to_string()).unwrap_or(0);
+    Json(serde_json::json!({ "browsers": delivered })).into_response()
+}
+
+async fn list_dir(Query(q): Query<FileQuery>) -> Response {
+    let path = resolve(&q.path, q.cwd.as_deref());
+    match tokio::task::spawn_blocking(move || view::list(&path)).await {
+        Ok(Ok(listing)) => Json(listing).into_response(),
+        Ok(Err(e)) => err(e),
+        Err(e) => err(e.into()),
+    }
+}
+
+/// Server-rendered preview page for Markdown, text and data files.
+async fn view_file(Query(q): Query<FileQuery>) -> Response {
+    let path = resolve(&q.path, q.cwd.as_deref());
+    if path.is_dir() {
+        return Redirect::to(&format!("/?files={}", q.path)).into_response();
+    }
+    match tokio::task::spawn_blocking(move || view::render(&path)).await {
+        Ok(Ok(html)) => (
+            [
+                (header::CONTENT_TYPE, "text/html; charset=utf-8"),
+                (header::CACHE_CONTROL, "no-cache"),
+                (header::CONTENT_SECURITY_POLICY, view::CSP),
+            ],
+            html,
+        )
+            .into_response(),
+        Ok(Err(e)) => (StatusCode::NOT_FOUND, e.to_string()).into_response(),
         Err(e) => err(e.into()),
     }
 }

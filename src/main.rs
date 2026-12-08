@@ -2,6 +2,7 @@ mod history;
 mod hook;
 mod paths;
 mod tmux;
+mod view;
 mod web;
 
 const USAGE: &str = "claude-hub — persistent Claude Code / shell sessions in the browser
@@ -12,7 +13,9 @@ usage:
   claude-hub ls               list sessions
   claude-hub attach <name|id> attach to a session in this terminal (detach: close the terminal)
   claude-hub new [claude|shell] [dir]   start a session (default: claude in current dir)
-  claude-hub open <file>      show an image/PDF/HTML file in the browser preview panel
+  claude-hub open <file|dir>  show a file in the browser preview (images, PDF, HTML, Markdown,
+                              text, JSON, CSV, audio, video) or a directory in the file browser
+  claude-hub code [dir]       open a folder/file in VS Code on the browser's machine (Remote-SSH)
   claude-hub hook <event>     internal: called by Claude Code hooks";
 
 fn main() -> anyhow::Result<()> {
@@ -36,9 +39,10 @@ fn main() -> anyhow::Result<()> {
             Ok(())
         }
         Some("open") => match arg(1) {
-            Some(file) => open(file),
-            None => anyhow::bail!("usage: claude-hub open <file>"),
+            Some(file) => send("open", file),
+            None => anyhow::bail!("usage: claude-hub open <file|dir>"),
         },
+        Some("code") => send("code", arg(1).unwrap_or(".")),
         Some("ls") => {
             for s in tmux::list() {
                 println!("{:<8} {:<7} {:<9} {:<24} {}", s.id, s.kind, s.status, s.name, s.cwd);
@@ -69,8 +73,9 @@ fn main() -> anyhow::Result<()> {
     }
 }
 
-/// Ask the running server to show a file in every connected browser.
-fn open(file: &str) -> anyhow::Result<()> {
+/// Ask the running server to show a file (`open`) or open it in VS Code (`code`)
+/// in every connected browser.
+fn send(action: &str, file: &str) -> anyhow::Result<()> {
     let path = std::fs::canonicalize(file)?;
     let body = serde_json::json!({
         "path": path.to_string_lossy(),
@@ -82,7 +87,7 @@ fn open(file: &str) -> anyhow::Result<()> {
         .arg("-H")
         .arg(format!("Authorization: Bearer {}", paths::token()?))
         .args(["--data-binary", &body])
-        .arg(format!("http://127.0.0.1:{}/api/open", paths::port()))
+        .arg(format!("http://127.0.0.1:{}/api/{action}", paths::port()))
         .output()?;
     let text = String::from_utf8_lossy(&out.stdout);
     if !out.status.success() {
@@ -95,7 +100,8 @@ fn open(file: &str) -> anyhow::Result<()> {
     if browsers == 0 {
         eprintln!("no browser connected to the hub; nothing shown");
     } else {
-        println!("shown in {browsers} browser window(s): {}", path.display());
+        let what = if action == "code" { "sent to VS Code via" } else { "shown in" };
+        println!("{what} {browsers} browser window(s): {}", path.display());
     }
     Ok(())
 }

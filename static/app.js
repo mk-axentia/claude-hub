@@ -20,7 +20,8 @@ function connectEvents() {
   ws.onopen = () => $('#conn').classList.add('ok');
   ws.onmessage = (e) => {
     const msg = JSON.parse(e.data);
-    if (msg.open) { preview(msg.open.path); return; }
+    if (msg.open) { openFor(msg.open.session, msg.open.path, msg.open.dir); return; }
+    if (msg.code) { codeRequest(msg.code.path); return; }
     state = msg;
     onState();
   };
@@ -30,33 +31,70 @@ function connectEvents() {
 function onState() {
   $('#host').textContent = state.host || 'hub';
   const ids = new Set(state.sessions.map((s) => s.id));
+  let answered = false;
   for (const s of state.sessions) {
     const prev = lastStatus.get(s.id);
+    // Only when the user typed here recently: Claude also resumes on its own (background tasks).
+    const typed = Date.now() - (terms.get(s.id)?.typedAt || 0) < 15000;
+    if (s.id === current && typed && (prev === 'waiting' || prev === 'idle') && s.status === 'working') answered = true;
     if (!firstState && prev !== undefined && prev !== s.status && s.kind === 'claude') {
-      const away = document.hidden || s.id !== current;
-      if (s.status === 'waiting') attention(s, 'needs your permission', away);
-      else if (s.status === 'idle' && prev === 'working') attention(s, 'finished', away);
+      const away = document.hidden || !document.hasFocus() || s.id !== current;
+      if (s.status === 'waiting') attention(s, WAITING[s.reason] || WAITING.permission, away);
+      else if (s.status === 'idle' && prev === 'working') attention(s, 'finished, your turn', away);
     }
     lastStatus.set(s.id, s.status);
   }
+  if (answered && !firstState && $('#auto-next').checked) {
+    const next = nextPending(current);
+    if (next) { select(next.id); toast(`Next: ${next.name}`); }
+  }
   for (const id of [...terms.keys()]) if (!ids.has(id)) disposeTerm(id);
   for (const id of [...unseen]) if (!ids.has(id)) unseen.delete(id);
+  for (const id of [...drawerOpen]) if (!ids.has(id) || !companion(id)) { if (!firstState) { drawerOpen.delete(id); saveDrawers(); } }
+  if (!firstState) layout();
   if (current && !ids.has(current) && !firstState) current = null;
   if (firstState) {
     firstState = false;
     if (current && ids.has(current)) select(current);
-    else current = null;
+    else { current = null; restorePanel(); }
+  } else {
+    for (const id of Object.keys(panels)) if (id && !ids.has(id)) { delete panels[id]; pvHist.delete(id); }
+    localStorageSet('panels', JSON.stringify(panels));
   }
   render();
 }
 
-function attention(s, what, away) {
+/** Claude session that needs the user and has waited longest (excluding `except`). */
+function nextPending(except) {
+  return state.sessions
+    .filter((s) => s.kind === 'claude' && s.id !== except
+      && (s.status === 'waiting' || (s.status === 'idle' && unseen.has(s.id))))
+    .sort((a, b) => a.since - b.since)[0];
+}
+
+{
+  const box = $('#auto-next');
+  box.checked = localStorageGet('autoNext') === '1';
+  box.onchange = () => { localStorageSet('autoNext', box.checked ? '1' : '0'); terms.get(current)?.term.focus(); };
+}
+
+const WAITING = {
+  permission: 'needs your permission',
+  question: 'has a question for you',
+  plan: 'wants you to approve a plan',
+};
+
+async function attention(s, what, away) {
   if (!away) return;
   unseen.add(s.id);
-  if ('Notification' in window && Notification.permission === 'granted') {
-    const n = new Notification(`${s.name}: ${what}`, { body: cleanTitle(s) || s.cwd, tag: s.id });
-    n.onclick = () => { window.focus(); select(s.id); n.close(); };
-  }
+  if (!('Notification' in window) || Notification.permission !== 'granted') return;
+  const title = `${s.name}: ${what}`;
+  const opts = { body: cleanTitle(s) || s.cwd, tag: s.id, renotify: true, icon: '/static/icon-192.png', data: { id: s.id } };
+  // Via the service worker when available: works in the installed app and routes clicks.
+  const reg = await navigator.serviceWorker?.getRegistration().catch(() => null);
+  if (reg) { reg.showNotification(title, opts); return; }
+  const n = new Notification(title, opts);
+  n.onclick = () => { window.focus(); select(s.id); n.close(); };
 }
 
 // ------------------------------------------------------------ sidebar
@@ -78,7 +116,7 @@ function age(ms) {
 
 function ordered() {
   const claude = state.sessions.filter((s) => s.kind === 'claude');
-  const shells = state.sessions.filter((s) => s.kind !== 'claude');
+  const shells = state.sessions.filter((s) => s.kind !== 'claude' && !s.parent);
   return [claude, shells];
 }
 
@@ -105,7 +143,7 @@ function render() {
       ? (title ? `${title} · ${s.cwd}` : s.cwd)
       : (s.status === 'busy' ? `${s.command} · ${s.cwd}` : s.cwd);
     let badge = null;
-    if (s.status === 'waiting') badge = el('span', { class: 'badge waiting' }, 'needs you');
+    if (s.status === 'waiting') badge = el('span', { class: 'badge waiting' }, s.reason === 'question' ? 'question' : s.reason === 'plan' ? 'plan' : 'needs you');
     else if (s.kind === 'claude' && s.status === 'idle' && unseen.has(s.id)) badge = el('span', { class: 'badge idle' }, 'done');
     const item = el('div', {
       class: `item${s.id === current ? ' active' : ''}${unseen.has(s.id) ? ' unseen' : ''}`,
@@ -114,14 +152,23 @@ function render() {
     },
       el('span', { class: `dot ${s.kind} ${s.status}` }),
       el('div', { class: 'txt' },
-        el('div', { class: 'name', ondblclick: (e) => { e.stopPropagation(); rename(s); } }, s.name),
+        el('div', { class: 'name', ondblclick: (e) => { e.stopPropagation(); rename(s); } }, s.name,
+          s.id !== current && shown(s.id).length ? el('span', { class: 'clip', title: 'Files shown in this session' }, ` 📎${shown(s.id).length}`) : '',
+          s.id !== current && s.prs?.length ? el('span', { class: 'clip', title: 'Pull requests in this session' }, ` 🔀${s.prs.length}`) : ''),
         el('div', { class: 'sub' }, sub)),
       el('div', { class: 'meta' },
         badge || el('span', { class: 'age' }, s.kind === 'claude' ? age(s.since) : ''),
         n <= 9 ? el('span', { class: 'key' }, `Alt+${n}`) : null),
+      s.kind === 'claude' ? el('button', {
+        class: `icon sh${companion(s.id) ? ' has' : ''}`,
+        title: `Shell for this session (Ctrl+\`)${companion(s.id) ? ': open' : ''}`,
+        onclick: (e) => { e.stopPropagation(); if (s.id !== current) select(s.id); toggleShell(); },
+      }, '>_') : null,
       el('button', { class: 'icon x', title: 'Close session (ends the process)', onclick: (e) => { e.stopPropagation(); kill(s); } }, '×'),
     );
     list.append(item);
+    if (s.id === current && shown(s.id).length) list.append(shownList(s.id));
+    if (s.id === current && s.prs?.length) list.append(prList(s.prs));
   };
   if (claude.length) { list.append(el('div', { class: 'group' }, 'Claude')); claude.forEach(row); }
   if (shells.length) { list.append(el('div', { class: 'group' }, 'Shells')); shells.forEach(row); }
@@ -142,6 +189,8 @@ function render() {
   }
 
   const waiting = state.sessions.filter((s) => s.status === 'waiting').length + unseen.size;
+  if (waiting) navigator.setAppBadge?.(waiting).catch(() => {});
+  else navigator.clearAppBadge?.().catch(() => {});
   document.title = `${waiting ? `(${waiting}) ` : ''}${current ? (state.sessions.find((s) => s.id === current)?.name + ' · ') : ''}${state.host || 'hub'}`;
   $('#empty').hidden = !!current;
 }
@@ -236,7 +285,6 @@ function select(id) {
   localStorageSet('current', id);
   history.replaceState(null, '', '#' + encodeURIComponent(id));
   unseen.delete(id);
-  for (const t of terms.values()) t.el.classList.toggle('shown', t.id === id);
   let t = terms.get(id);
   if (!t) {
     t = makeTerm(id);
@@ -247,6 +295,8 @@ function select(id) {
     safeFit(t);
     if (!t.ws || t.ws.readyState > 1) connectTerm(t);
   }
+  layout();
+  if (panelFor !== id) restorePanel();
   $('#overlay').hidden = !t.ws || t.ws.readyState === 1 || t.ws.readyState === 0;
   if (window.matchMedia('(max-width: 760px)').matches) document.body.classList.add('side-hidden');
   t.term.focus();
@@ -254,9 +304,95 @@ function select(id) {
 }
 
 new ResizeObserver(() => {
-  const t = terms.get(current);
-  if (t) safeFit(t);
+  for (const t of terms.values()) if (t.el.classList.contains('shown')) safeFit(t);
 }).observe($('#terms'));
+
+// ------------------------------------------------------------ companion shell
+
+// Claude session ids whose shell drawer is open.
+const drawerOpen = new Set(JSON.parse(localStorageGet('drawers') || '[]'));
+const saveDrawers = () => localStorageSet('drawers', JSON.stringify([...drawerOpen]));
+
+function companion(id) {
+  return state.sessions.find((s) => s.parent === id);
+}
+
+/** Show the current session's terminal, plus its shell drawer when open. */
+function layout() {
+  const sh = current && drawerOpen.has(current) ? companion(current) : null;
+  for (const t of terms.values()) {
+    const shown = t.id === current || t.id === sh?.id;
+    const was = t.el.classList.contains('shown');
+    t.el.classList.toggle('shown', shown);
+    t.el.classList.toggle('top', t.id === current && !!sh);
+    t.el.classList.toggle('drawer', t.id === sh?.id);
+    if (shown && !was) requestAnimationFrame(() => safeFit(t));
+  }
+  if (sh && !terms.has(sh.id)) {
+    const t = makeTerm(sh.id);
+    t.el.classList.add('shown', 'drawer');
+    connectTerm(t);
+    requestAnimationFrame(() => safeFit(t));
+  }
+  $('#drawer-grip').hidden = !sh;
+  const t = terms.get(current);
+  if (t) requestAnimationFrame(() => safeFit(t));
+}
+
+/** Ctrl+`: open the shell (creating it in the session's directory), focus it, or close it. */
+async function toggleShell() {
+  const s = state.sessions.find((x) => x.id === current);
+  if (!s || s.kind !== 'claude') { toast('Open a Claude session first'); return; }
+  let sh = companion(s.id);
+  const shTerm = sh && terms.get(sh.id);
+  if (drawerOpen.has(s.id) && sh) {
+    if (shTerm && shTerm.el.contains(document.activeElement)) {
+      drawerOpen.delete(s.id);
+      saveDrawers();
+      layout();
+      terms.get(s.id)?.term.focus();
+    } else {
+      shTerm?.term.focus();
+    }
+    return;
+  }
+  if (!sh) {
+    try {
+      const { id } = await api('POST', '/api/sessions', { kind: 'shell', cwd: s.cwd, name: `${s.name} shell`, parent: s.id });
+      await waitFor(id);
+      sh = companion(s.id);
+    } catch (err) { toast(`Shell failed: ${err.message}`, true); return; }
+  }
+  drawerOpen.add(s.id);
+  saveDrawers();
+  layout();
+  render();
+  setTimeout(() => terms.get(sh.id)?.term.focus(), 50);
+}
+
+// Drag the drawer's top edge to resize.
+{
+  const saved = localStorageGet('drawerH');
+  if (saved) document.documentElement.style.setProperty('--drawer-h', saved);
+  $('#drawer-grip').addEventListener('pointerdown', (e) => {
+    e.preventDefault();
+    document.body.classList.add('resizing');
+    const box = $('#terms').getBoundingClientRect();
+    const move = (ev) => {
+      const h = Math.max(80, Math.min(box.height - 120, box.bottom - ev.clientY));
+      document.documentElement.style.setProperty('--drawer-h', h + 'px');
+    };
+    const up = () => {
+      document.body.classList.remove('resizing');
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', up);
+      localStorageSet('drawerH', getComputedStyle(document.documentElement).getPropertyValue('--drawer-h'));
+      for (const t of terms.values()) if (t.el.classList.contains('shown')) safeFit(t);
+    };
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', up);
+  });
+}
 
 window.addEventListener('focus', () => {
   if (current) { unseen.delete(current); render(); terms.get(current)?.term.focus(); }
@@ -267,8 +403,49 @@ document.addEventListener('visibilitychange', () => {
 
 // ------------------------------------------------------------ keys
 
+const SHORTCUTS = [
+  ['Sessions', [
+    ['Alt+1 … 9', 'Switch to session 1–9'],
+    ['Alt+Shift+↑ / ↓', 'Previous / next session'],
+    ['Alt+Shift+J', 'Jump to the session that has waited longest for you'],
+    ['Alt+Shift+A', 'Toggle Auto-next (jump on after you answer)'],
+    ['Alt+Shift+N', 'New Claude session'],
+    ['Alt+Shift+T', 'New shell'],
+    ['Ctrl+`', 'Session shell: open → focus → close'],
+    ['Double-click name', 'Rename session'],
+  ]],
+  ['Panels', [
+    ['Alt+Shift+F', 'Toggle file browser'],
+    ['Esc', 'Close preview (when focused)'],
+    ['F1 / Alt+?', 'This list'],
+  ]],
+  ['Terminal', [
+    ['Shift+Enter', 'Newline in Claude\'s prompt'],
+    ['Ctrl+V', 'Paste (images/files are uploaded)'],
+    ['Ctrl+C', 'Copy when text is selected, else interrupt'],
+    ['Ctrl+= / Ctrl+- / Ctrl+0', 'Font size bigger / smaller / reset'],
+    ['Shift+drag', 'Browser\'s own text selection'],
+    ['Drop a file', 'Upload it and paste its path'],
+  ]],
+];
+
+function showKeys() {
+  const d = $('#keys');
+  if (d.open) { d.close(); return; }
+  $('#keys-list').replaceChildren(...SHORTCUTS.map(([group, rows]) => el('section', {},
+    el('h4', {}, group),
+    ...rows.map(([k, what]) => el('div', { class: 'krow' },
+      el('span', { class: 'kk' }, ...k.split(' / ').flatMap((part, i) => [i ? ' / ' : null, el('kbd', {}, part)])),
+      el('span', {}, what))))));
+  d.showModal();
+}
+$('#keys-btn').onclick = showKeys;
+$('#keys').addEventListener('close', () => terms.get(current)?.term.focus());
+
 function globalShortcut(e) {
+  if (e.type === 'keydown' && e.code === 'F1' && !e.ctrlKey && !e.altKey) { showKeys(); return true; }
   if (e.type !== 'keydown' || !e.altKey || e.ctrlKey || e.metaKey) return false;
+  if (e.shiftKey && e.code === 'Slash') { showKeys(); return true; }
   const m = /^Digit([1-9])$/.exec(e.code);
   if (m && !e.shiftKey) {
     const all = ordered().flat();
@@ -278,6 +455,19 @@ function globalShortcut(e) {
   }
   if (e.shiftKey && e.code === 'KeyN') { openDialog('claude'); return true; }
   if (e.shiftKey && e.code === 'KeyT') { openDialog('shell'); return true; }
+  if (e.shiftKey && e.code === 'KeyF') { toggleFiles(); return true; }
+  if (e.shiftKey && e.code === 'KeyJ') {
+    const next = nextPending(current);
+    if (next) select(next.id); else toast('Nothing waiting for you');
+    return true;
+  }
+  if (e.shiftKey && e.code === 'KeyA') {
+    const box = $('#auto-next');
+    box.checked = !box.checked;
+    box.onchange();
+    toast(`Auto-next ${box.checked ? 'on' : 'off'}`);
+    return true;
+  }
   if (e.shiftKey && (e.code === 'ArrowUp' || e.code === 'ArrowDown')) {
     const all = ordered().flat();
     if (!all.length) return true;
@@ -291,7 +481,9 @@ function globalShortcut(e) {
 
 function keyHandler(e, t) {
   if (globalShortcut(e)) { e.preventDefault(); return false; }
+  if (e.type === 'keydown' && e.ctrlKey && !e.altKey && e.code === 'Backquote') { e.preventDefault(); toggleShell(); return false; }
   if (e.type !== 'keydown') return true;
+  t.typedAt = Date.now();
   const ctrlOnly = e.ctrlKey && !e.altKey && !e.metaKey;
   // Let the browser paste (xterm handles the paste event).
   if (ctrlOnly && !e.shiftKey && e.code === 'KeyV') return false;
@@ -327,6 +519,7 @@ function setFontSize(n) {
 
 document.addEventListener('keydown', (e) => {
   if ($('#dlg').open) return;
+  if (e.ctrlKey && !e.altKey && e.code === 'Backquote' && !e.target.closest?.('.term')) { e.preventDefault(); toggleShell(); return; }
   if (globalShortcut(e)) e.preventDefault();
 });
 
@@ -382,13 +575,16 @@ async function forget(e) {
 // ------------------------------------------------------------ new-session dialog
 
 const dlg = $('#dlg');
+const DEFAULT_CWD = '~/hub';
 let convTimer = null;
 
 async function openDialog(kind) {
   const cur = state.sessions.find((s) => s.id === current);
   dlg.querySelector(`input[name=kind][value=${kind}]`).checked = true;
   dlg.classList.toggle('shell', kind === 'shell');
-  $('#f-cwd').value = cur?.cwd || localStorageGet('lastCwd') || '~';
+  // Claude Code never remembers trust for ~ itself, so default to a trusted subfolder.
+  const prev = cur?.cwd || localStorageGet('lastCwd');
+  $('#f-cwd').value = !prev || prev === '~' ? DEFAULT_CWD : prev;
   $('#f-name').value = '';
   $('#dlg-err').textContent = '';
   dlg.showModal();
@@ -427,7 +623,7 @@ $('#dlg-form').addEventListener('submit', async (e) => {
   if (e.submitter?.value !== 'ok') return;
   e.preventDefault();
   const kind = dlg.querySelector('input[name=kind]:checked').value;
-  const cwd = $('#f-cwd').value.trim() || '~';
+  const cwd = $('#f-cwd').value.trim() || DEFAULT_CWD;
   const conv = $('#f-conv').value;
   const body = { kind, cwd, name: $('#f-name').value.trim() };
   if (kind === 'claude' && conv === '@continue') body.cont = true;
@@ -457,23 +653,81 @@ document.addEventListener('click', () => {
 }, { once: true });
 
 connectEvents();
+if ('serviceWorker' in navigator) {
+  navigator.serviceWorker.register('/sw.js').catch(() => {});
+  navigator.serviceWorker.addEventListener('message', (e) => { if (e.data?.select) select(e.data.select); });
+}
+{
+  const files = new URLSearchParams(location.search).get('files');
+  if (files) { history.replaceState(null, '', '/' + location.hash); setTimeout(() => showFiles(files), 300); }
+}
 if (location.hash === '#new') setTimeout(() => openDialog('claude'), 300);
 
 // ------------------------------------------------------------ files: preview, links, upload
 
-const PREVIEWABLE = 'png|jpe?g|gif|webp|svg|bmp|avif|ico|pdf|html?|mp4|webm';
+const IMAGE = 'png|jpe?g|gif|webp|svg|bmp|avif|ico';
+const VIDEO = 'mp4|webm|mov';
+const AUDIO = 'mp3|wav|ogg|oga|m4a|flac';
+const DOC = 'md|markdown|mdx|txt|log|json|jsonl|csv|tsv|ya?ml|toml|xml|ini|conf|cfg|env|rs|py|ts|tsx|js|mjs|sh|fish|ps1|cs|go|sql|kql|diff|patch';
+const PREVIEWABLE = `${IMAGE}|pdf|html?|${VIDEO}|${AUDIO}|${DOC}`;
 const FILE_RE = new RegExp(String.raw`(?:~|\.{1,2})?(?:/[\w.@%+~-]+)+\.(?:${PREVIEWABLE})\b|[\w.@%+-]+(?:/[\w.@%+~-]+)*\.(?:${PREVIEWABLE})\b`, 'gi');
-const pvHistory = [];
-let pvIndex = -1;
+
+// The side panel is per session: what is open (persisted across reloads) and the preview history.
+const panels = JSON.parse(localStorageGet('panels') || '{}'); // session id -> {mode, path, cwd, dir}
+const pvHist = new Map(); // session id -> {list, index}
+let panelFor; // session whose panel is on screen
+
+function pvh(id = current || '') {
+  if (!pvHist.has(id)) pvHist.set(id, { list: [], index: -1 });
+  return pvHist.get(id);
+}
+
+function savePanel(p, id = current || '') {
+  if (p) panels[id] = { ...panels[id], ...p };
+  else if (panels[id]) panels[id] = { dir: panels[id].dir };
+  localStorageSet('panels', JSON.stringify(panels));
+}
+
+/** Show the current session's panel as it was left (or hide it). */
+function restorePanel() {
+  panelFor = current;
+  const p = panels[current || ''];
+  const h = pvh();
+  if (p?.mode === 'view') {
+    if (!h.list.length) pushPreview(h, p.path, p.cwd);
+    showPreview();
+  } else if (p?.mode === 'files') showFiles(p.dir || sessionCwd(current));
+  else if (p?.mode === 'list') showShown();
+  else hidePanel();
+}
+
+/** `claude-hub open` from session `sid`: show it if that session is on screen, else keep it for later. */
+function openFor(sid, path, dir) {
+  if (sid && sid !== current) {
+    if (dir) savePanel({ mode: 'files', dir: path }, sid);
+    else { pushPreview(pvh(sid), path); savePanel({ mode: 'view', path, cwd: undefined }, sid); }
+    return;
+  }
+  if (dir) showFiles(path); else preview(path);
+}
+
+function pushPreview(h, path, cwd) {
+  const url = fileUrl(path, cwd);
+  const existing = h.list.findIndex((x) => x.url === url);
+  if (existing >= 0) h.list.splice(existing, 1);
+  h.list.push({ path, url, cwd });
+  if (h.list.length > 50) h.list.shift();
+  h.index = h.list.length - 1;
+}
 
 function sessionCwd(id) {
   return state.sessions.find((s) => s.id === id)?.cwd || '~';
 }
 
-function fileUrl(path, cwd) {
+function fileUrl(path, cwd, api = 'file') {
   const q = new URLSearchParams({ path });
   if (cwd) q.set('cwd', cwd);
-  return `/api/file?${q}`;
+  return `/api/${api}?${q}`;
 }
 
 /** Make previewable file paths in terminal output clickable. */
@@ -511,44 +765,227 @@ function fileLinks(t) {
 }
 
 function preview(path, cwd) {
-  const url = fileUrl(path, cwd);
-  const existing = pvHistory.findIndex((h) => h.url === url);
-  if (existing >= 0) pvHistory.splice(existing, 1);
-  pvHistory.push({ path, url });
-  if (pvHistory.length > 50) pvHistory.shift();
-  pvIndex = pvHistory.length - 1;
+  pushPreview(pvh(), path, cwd);
   showPreview();
 }
 
 function showPreview() {
-  const h = pvHistory[pvIndex];
+  const { list, index } = pvh();
+  const h = list[index];
   if (!h) return;
-  $('#preview').hidden = false;
+  setPanel('view');
+  savePanel({ mode: 'view', path: h.path, cwd: h.cwd });
   $('#pv-name').textContent = h.path.split('/').pop();
   $('#pv-name').title = h.path;
-  $('#pv-pos').textContent = `${pvIndex + 1}/${pvHistory.length}`;
+  $('#pv-pos').textContent = `${index + 1}/${list.length}`;
   const src = `${h.url}&t=${Date.now()}`;
-  $('#pv-tab').href = src;
   const ext = (h.path.split('.').pop() || '').toLowerCase();
+  const is = (group) => new RegExp(`^(${group})$`).test(ext);
   const body = $('#pv-body');
   let node;
-  if (/^(png|jpe?g|gif|webp|svg|bmp|avif|ico)$/.test(ext)) {
+  let tab = src;
+  if (is(IMAGE)) {
     node = el('img', { src, alt: h.path, onclick: (e) => e.target.classList.toggle('full') });
     node.onerror = () => body.replaceChildren(el('div', { class: 'msg' }, `Cannot load ${h.path}`));
-  } else if (/^(mp4|webm)$/.test(ext)) {
+  } else if (is(VIDEO)) {
     node = el('video', { src, controls: '' });
-  } else {
+  } else if (is(AUDIO)) {
+    node = el('audio', { src, controls: '' });
+  } else if (ext === 'pdf') {
+    node = el('iframe', { src });
+  } else if (/^html?$/.test(ext)) {
     node = el('iframe', { src, sandbox: 'allow-scripts allow-popups' });
+  } else {
+    // Markdown, text, code, data: rendered server-side, no scripts.
+    tab = `${fileUrl(h.path, h.cwd, 'view')}&t=${Date.now()}`;
+    node = el('iframe', { src: tab, class: 'doc', sandbox: 'allow-same-origin allow-popups allow-popups-to-escape-sandbox' });
   }
+  $('#pv-tab').href = tab;
   body.replaceChildren(node);
   fitCurrent();
+  render();
 }
 
 function closePreview() {
+  savePanel(null);
+  hidePanel();
+  terms.get(current)?.term.focus();
+}
+
+function hidePanel() {
+  if ($('#preview').hidden) return;
   $('#preview').hidden = true;
   $('#pv-body').replaceChildren();
   fitCurrent();
-  terms.get(current)?.term.focus();
+  render();
+}
+
+/** Show the side panel in 'view' (file preview) or 'files' (browser) mode. */
+function setPanel(mode) {
+  const wasHidden = $('#preview').hidden;
+  $('#pv-list').classList.remove('on');
+  $('#preview').hidden = false;
+  $('#pv-view').hidden = mode !== 'view';
+  $('#fx').hidden = mode !== 'files';
+  for (const b of document.querySelectorAll('.pv-tabs .tab')) b.classList.toggle('on', b.dataset.mode === mode);
+  if (wasHidden) fitCurrent();
+}
+
+for (const b of document.querySelectorAll('.pv-tabs .tab')) {
+  b.onclick = () => (b.dataset.mode === 'files' ? showFiles(filesDir()) : pvh().list.length ? showPreview() : showShown());
+}
+
+/** Files Claude showed in session `id` (`claude-hub open`), newest first. */
+function shown(id) {
+  return [...(state.shown?.[id] || [])].reverse();
+}
+
+const SHOWN_MAX = 8;
+
+/** The current session's shown files, listed under it in the sidebar. */
+function shownList(id) {
+  const items = shown(id);
+  const open = !$('#preview').hidden && !$('#pv-view').hidden && !$('#pv-list').classList.contains('on') ? pvh().list[pvh().index]?.path : null;
+  const box = el('div', { class: 'shown-side' }, ...items.slice(0, SHOWN_MAX).map((it) => el('div', {
+    class: `sf${it.path === open ? ' on' : ''}`,
+    title: `${it.path.replace(state.home, '~')}\nshown: ${age(it.at)}`,
+    onclick: () => preview(it.path),
+  }, it.path.split('/').pop())));
+  if (items.length > SHOWN_MAX) box.append(el('div', { class: 'sf more', onclick: showShown }, `all ${items.length}…`));
+  return box;
+}
+
+/** Pull requests seen in the current session's tool output, newest first, under it in the sidebar. */
+function prList(prs) {
+  return el('div', { class: 'shown-side prs' }, ...[...prs].reverse().map((url) => el('a', {
+    class: 'sf', href: url, target: '_blank', rel: 'noopener', title: url,
+  }, `🔀 ${prLabel(url)}`)));
+}
+
+/** "repo #12" (GitHub) or "repo !4928" (Azure DevOps). */
+function prLabel(url) {
+  const p = url.split('/');
+  const n = p.pop();
+  return p.includes('github.com') ? `${p[4]} #${n}` : `${p[p.length - 2]} !${n}`;
+}
+
+/** List of files Claude showed in the current session (`claude-hub open`), newest first. */
+function showShown() {
+  setPanel('view');
+  $('#pv-list').classList.add('on');
+  savePanel({ mode: 'list' });
+  render();
+  const s = state.sessions.find((x) => x.id === current);
+  const items = [...(state.shown?.[current] || [])].reverse();
+  $('#pv-name').textContent = s ? `Shown in ${s.name}` : 'Shown files';
+  $('#pv-pos').textContent = '';
+  const body = $('#pv-body');
+  if (!items.length) {
+    body.replaceChildren(el('div', { class: 'msg' }, 'Nothing shown in this session yet.'));
+    return;
+  }
+  body.replaceChildren(el('div', { class: 'shown' }, ...items.map((it) => el('div', {
+    class: 'row-f', title: it.path, onclick: () => preview(it.path),
+  },
+  el('span', { class: 'nm' }, it.path.split('/').pop()),
+  el('span', { class: 'meta' }, `${it.path.replace(/\/[^/]*$/, '').replace(state.home, '~')} · ${age(it.at)}`)))));
+}
+$('#pv-list').onclick = () => ($('#pv-list').classList.contains('on') && pvh().list.length ? showPreview() : showShown());
+
+// ------------------------------------------------------------ file browser
+
+const fx = { path: '', hidden: localStorageGet('fxHidden') === '1' };
+
+function toggleFiles() {
+  if (!$('#preview').hidden && !$('#fx').hidden) closePreview();
+  else showFiles(filesDir());
+}
+$('#files').onclick = () => showFiles(filesDir());
+
+/** Folder the file browser last showed for the current session, else its working directory. */
+function filesDir() {
+  return panels[current || '']?.dir || sessionCwd(current);
+}
+
+async function showFiles(path) {
+  const id = current || '';
+  setPanel('files');
+  const list = $('#fx-list');
+  let data;
+  try {
+    const r = await fetch(`/api/ls?${new URLSearchParams({ path })}`);
+    if (!r.ok) throw new Error(await r.text());
+    data = await r.json();
+  } catch (err) {
+    list.replaceChildren(el('div', { class: 'msg' }, err.message));
+    $('#fx-path').value = path;
+    return;
+  }
+  if (id !== (current || '')) return; // switched session meanwhile
+  fx.path = data.path;
+  savePanel({ mode: 'files', dir: data.path });
+  $('#fx-path').value = data.display;
+  $('#fx-path').scrollLeft = $('#fx-path').scrollWidth;
+  $('#fx-hidden').classList.toggle('on', fx.hidden);
+  const entries = data.entries.filter((e) => fx.hidden || !e.name.startsWith('.'));
+  const join = (name) => `${data.path.replace(/\/$/, '')}/${name}`;
+  list.replaceChildren(...entries.map((e) => el('div', {
+    class: `row-f${e.dir ? ' dir' : ''}`,
+    title: join(e.name),
+    onclick: () => (e.dir ? showFiles(join(e.name)) : preview(join(e.name))),
+  },
+  el('span', { class: 'ico' }, e.dir ? '▸' : '·'),
+  el('span', { class: 'nm' }, e.name + (e.dir ? '/' : '')),
+  el('span', { class: 'meta' }, e.dir ? '' : size(e.size)),
+  el('button', { class: 'icon vs', title: 'Open in VS Code', onclick: (ev) => { ev.stopPropagation(); openInCode(join(e.name)); } }, '⧉'),
+  )));
+  if (!entries.length) list.append(el('div', { class: 'msg' }, 'Empty folder'));
+  list.scrollTop = 0;
+}
+
+function size(n) {
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 ** 2) return `${(n / 1024).toFixed(1)} kB`;
+  if (n < 1024 ** 3) return `${(n / 1024 ** 2).toFixed(1)} MB`;
+  return `${(n / 1024 ** 3).toFixed(1)} GB`;
+}
+
+$('#fx-up').onclick = () => showFiles(fx.path.replace(/\/[^/]+\/?$/, '') || '/');
+$('#fx-hidden').onclick = () => { fx.hidden = !fx.hidden; localStorageSet('fxHidden', fx.hidden ? '1' : '0'); showFiles(fx.path); };
+$('#fx-path').addEventListener('keydown', (e) => { if (e.key === 'Enter') showFiles($('#fx-path').value.trim() || '~'); });
+$('#fx-list').addEventListener('keydown', (e) => { if (e.key === 'Backspace') $('#fx-up').click(); });
+$('#fx-code').onclick = (e) => { if (e.shiftKey) askSshHost(); else openInCode(fx.path); };
+$('#pv-code').onclick = () => { const { list, index } = pvh(); const h = list[index]; if (h) openInCode(h.path, h.cwd); };
+
+// ------------------------------------------------------------ VS Code (Remote-SSH)
+
+function sshHost() {
+  return localStorageGet('sshHost') || state.host || 'localhost';
+}
+
+function askSshHost() {
+  const h = prompt('SSH host (alias in your ~/.ssh/config) that VS Code Remote-SSH uses for this machine:', sshHost());
+  if (h && h.trim()) localStorageSet('sshHost', h.trim());
+}
+
+function codeUri(path, cwd) {
+  // The browser runs elsewhere, so ~ is expanded with the hub's home directory.
+  const abs = (x) => (x.startsWith('~') ? state.home + x.slice(1) : x);
+  let p = abs(path);
+  if (!p.startsWith('/')) p = `${abs(cwd || fx.path || '~').replace(/\/$/, '')}/${p}`;
+  return `vscode://vscode-remote/ssh-remote+${encodeURIComponent(sshHost())}${encodeURI(p)}`;
+}
+
+function openInCode(path, cwd) {
+  const a = el('a', { href: codeUri(path, cwd) });
+  a.click();
+}
+
+/** `claude-hub code <dir>` from a session: launch directly if allowed, else offer a button. */
+function codeRequest(path) {
+  if (navigator.userActivation?.isActive && document.hasFocus()) { openInCode(path); return; }
+  const name = path.split('/').filter(Boolean).pop() || path;
+  toastAction(`Open ${name} in VS Code?`, 'Open', () => openInCode(path), 30000);
 }
 
 function fitCurrent() {
@@ -557,8 +994,8 @@ function fitCurrent() {
 }
 
 $('#pv-close').onclick = closePreview;
-$('#pv-prev').onclick = () => { if (pvIndex > 0) { pvIndex--; showPreview(); } };
-$('#pv-next').onclick = () => { if (pvIndex < pvHistory.length - 1) { pvIndex++; showPreview(); } };
+$('#pv-prev').onclick = () => { const h = pvh(); if (h.index > 0) { h.index--; showPreview(); } };
+$('#pv-next').onclick = () => { const h = pvh(); if (h.index < h.list.length - 1) { h.index++; showPreview(); } };
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape' && !$('#preview').hidden && !$('#dlg').open && document.activeElement?.closest('#preview')) closePreview();
 });
@@ -587,6 +1024,15 @@ document.addEventListener('keydown', (e) => {
 }
 
 let toastTimer = null;
+function toastAction(text, label, fn, ms) {
+  const n = $('#toast');
+  n.replaceChildren(text, el('button', { class: 'primary', onclick: () => { n.hidden = true; fn(); } }, label));
+  n.classList.remove('err');
+  n.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { n.hidden = true; }, ms);
+}
+
 function toast(text, isErr = false) {
   const n = $('#toast');
   n.textContent = text;

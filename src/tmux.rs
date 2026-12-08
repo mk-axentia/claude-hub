@@ -100,6 +100,11 @@ pub struct Live {
     pub command: String,
     pub title: String,
     pub activity: u64,
+    pub reason: String,
+    /// Claude session this shell belongs to (companion shell), if any.
+    pub parent: String,
+    /// Pull request URLs seen in this session's tool output, oldest first.
+    pub prs: Vec<String>,
 }
 
 const FIELDS: &[&str] = &[
@@ -115,6 +120,9 @@ const FIELDS: &[&str] = &[
     "pane_current_command",
     "pane_title",
     "window_activity",
+    "@hub_reason",
+    "@hub_parent",
+    "@hub_prs",
 ];
 
 pub fn list() -> Vec<Live> {
@@ -161,6 +169,9 @@ pub fn list() -> Vec<Live> {
                 command,
                 title: f[10].into(),
                 activity: num(f[11]) * 1000,
+                reason: f[12].into(),
+                parent: f[13].into(),
+                prs: f[14].split_whitespace().map(String::from).collect(),
             })
         })
         .collect();
@@ -173,6 +184,12 @@ pub fn set_option(id: &str, key: &str, value: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
+pub fn get_option(id: &str, key: &str) -> String {
+    run(&["show-options", "-qv", "-t", &format!("={id}:"), key])
+        .map(|s| s.trim().to_string())
+        .unwrap_or_default()
+}
+
 pub fn now_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -181,11 +198,13 @@ pub fn now_ms() -> u64 {
 }
 
 /// Added to the system prompt of Claude sessions started by the hub.
-const HUB_PROMPT: &str = "This session runs inside claude-hub: the user views it in a browser, \
-connected over SSH from another machine, so they cannot see images or other files on this host \
-directly. When you produce or refer to an image, screenshot, PDF or HTML file the user should look \
-at, run `claude-hub open <path>` to show it in their browser preview panel. Files the user pastes \
-or drops arrive under ~/.cache/claude-hub/uploads/.";
+const HUB_PROMPT: &str = "This session runs inside claude-hub: the user views it in a browser \
+(often installed as an app), connected over SSH from another machine, so they cannot see files on \
+this host directly. To show the user a file, run `claude-hub open <path>`: it renders in their \
+preview panel - images, PDF, HTML, Markdown (rendered), text/code/logs, JSON, CSV/TSV, audio and \
+video. `claude-hub open <dir>` shows a directory in the file browser. When the user asks to open a \
+repo or folder in VS Code, run `claude-hub code <dir>`: it opens VS Code on their computer via \
+Remote-SSH. Files the user pastes or drops arrive under ~/.cache/claude-hub/uploads/.";
 
 pub enum Launch {
     Shell,
