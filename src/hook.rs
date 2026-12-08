@@ -44,7 +44,7 @@ pub fn run(event: &str) -> anyhow::Result<()> {
         tmux::set_option(&id, "@hub_reason", why)?;
         tmux::set_option(&id, "@hub_since", &tmux::now_ms().to_string())?;
     }
-    if event == "PostToolUse" {
+    if event == "PostToolUse" && works_on_pr(tool, &payload["tool_input"]) {
         attach_prs(&id, &payload["tool_response"])?;
     }
     let sid = field("session_id");
@@ -52,6 +52,27 @@ pub fn run(event: &str) -> anyhow::Result<()> {
         tmux::set_option(&id, "@claude_sid", sid)?;
     }
     Ok(())
+}
+
+/// Whether a tool call acts on a specific pull request (create, view, edit, merge,
+/// comment, review...), as opposed to listing or searching many.
+fn works_on_pr(tool: &str, input: &serde_json::Value) -> bool {
+    let tool = tool.to_lowercase();
+    if tool.contains("pull_request") {
+        return !(tool.contains("list") || tool.contains("search"));
+    }
+    if tool != "bash" {
+        return false;
+    }
+    let cmd = input["command"].as_str().unwrap_or("");
+    const VERBS: &[&str] = &[
+        "gh pr create", "gh pr view", "gh pr edit", "gh pr merge", "gh pr comment", "gh pr review",
+        "gh pr checks", "gh pr ready", "gh pr reopen", "gh pr close", "gh pr checkout", "gh pr diff",
+        "az repos pr create", "az repos pr show", "az repos pr update", "az repos pr set-vote",
+        "az repos pr reviewer", "az repos pr work-item",
+    ];
+    let words = cmd.split_whitespace().collect::<Vec<_>>().join(" ");
+    VERBS.iter().any(|v| words.contains(v))
 }
 
 /// Remember pull request links found in a tool's output on the session (`@hub_prs`).
@@ -113,7 +134,22 @@ pub fn pr_urls(text: &str) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::pr_urls;
+    use super::{pr_urls, works_on_pr};
+    use serde_json::json;
+
+    #[test]
+    fn only_pr_work_counts() {
+        let bash = |c: &str| works_on_pr("Bash", &json!({ "command": c }));
+        assert!(bash("gh pr create --title x --body y"));
+        assert!(bash("cd repo &&  gh  pr view 12"));
+        assert!(bash("az repos pr create --source-branch b"));
+        assert!(!bash("gh search prs --author @me"));
+        assert!(!bash("gh pr list --state all"));
+        assert!(!bash("echo https://github.com/o/r/pull/1"));
+        assert!(works_on_pr("mcp__github__create_pull_request", &json!({})));
+        assert!(!works_on_pr("mcp__github__list_pull_requests", &json!({})));
+        assert!(!works_on_pr("WebFetch", &json!({})));
+    }
 
     #[test]
     fn finds_pr_links() {

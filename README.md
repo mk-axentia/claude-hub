@@ -53,9 +53,11 @@ closing the browser does not affect the sessions; reopen the page and they are t
   session you are not looking at waits there instead of popping up. **☰** in the
   Preview tab lists everything shown in that session (kept until it ends).
 - The current session's shown files are also listed under it in the sidebar, and
-  so are pull requests: any GitHub or Azure DevOps PR link that appears in a tool's
-  output (e.g. `gh pr create`) is picked up by the PostToolUse hook and stored on
-  the session (`@hub_prs`, last 20). Other sessions show a 📎/🔀 count.
+  so are the pull requests worked on in it: GitHub or Azure DevOps PR links in the
+  output of a command acting on a PR (`gh pr create|view|edit|merge|comment|review…`,
+  `az repos pr create|show|update…`, or a `*pull_request*` MCP tool other than list/search)
+  are picked up by the PostToolUse hook and stored on the session (`@hub_prs`, last 20).
+  Listings and searches are ignored. Other sessions show a 📎/🔀 count.
 - Files tab: browse folders (starts at the current session's directory), click to
   preview. **VS Code** opens a folder/file on the laptop via Remote-SSH
   (`vscode://vscode-remote/ssh-remote+<host>/path`; host defaults to this machine's
