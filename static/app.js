@@ -55,6 +55,8 @@ async function hardReload() {
 
 document.addEventListener('visibilitychange', () => { if (document.hidden && !$('#update').hidden) hardReload(); });
 
+let listOrder = [];  // session ids as last shown in the list
+
 function onState() {
   $('#host').textContent = state.host || 'hub';
   const ids = new Set(state.sessions.map((s) => s.id));
@@ -79,7 +81,15 @@ function onState() {
   for (const id of [...unseen]) if (!ids.has(id)) unseen.delete(id);
   for (const id of [...drawerOpen]) if (!ids.has(id) || !companion(id)) { if (!firstState) { drawerOpen.delete(id); saveDrawers(); } }
   if (!firstState) layout();
-  if (current && !ids.has(current) && !firstState) current = null;
+  // The current session ended: move to its nearest neighbour in the list (the next one, else the previous).
+  if (current && !ids.has(current) && !firstState) {
+    const i = listOrder.indexOf(current);
+    const after = listOrder.slice(i + 1).find((id) => ids.has(id));
+    const before = listOrder.slice(0, Math.max(i, 0)).reverse().find((id) => ids.has(id));
+    current = null;
+    const next = i < 0 ? null : after || before;
+    if (next) select(next);
+  }
   if (firstState) {
     firstState = false;
     if (current && ids.has(current)) select(current);
@@ -89,6 +99,7 @@ function onState() {
     localStorageSet('panels', JSON.stringify(panels));
   }
   render();
+  listOrder = ordered().flat().map((x) => x.id);
 }
 
 /** Claude session that needs the user and has waited longest (excluding `except`). */
@@ -433,10 +444,12 @@ document.addEventListener('visibilitychange', () => {
 const SHORTCUTS = [
   ['Sessions', [
     ['Alt+1 … 9', 'Switch to session 1–9'],
-    ['Alt+Shift+↑ / ↓', 'Previous / next session'],
+    ['Alt+↑ / ↓ (or Alt+Shift)', 'Previous / next session'],
     ['Alt+Shift+J', 'Jump to the session that has waited longest for you'],
     ['Alt+Shift+A', 'Toggle Auto-next (jump on after you answer)'],
-    ['Alt+Shift+N', 'New Claude session'],
+    ['Alt+Enter', 'New Claude session right away (current folder)'],
+    ['Alt+Backspace', 'Close current session (asks unless Claude is idle)'],
+    ['Alt+Shift+N', 'New Claude session…'],
     ['Alt+Shift+T', 'New shell'],
     ['Ctrl+`', 'Session shell: open → focus → close'],
     ['Double-click name', 'Rename session'],
@@ -500,6 +513,12 @@ function globalShortcut(e) {
     if (s) select(s.id);
     return true;
   }
+  if (!e.shiftKey && e.code === 'Enter') { quickClaude(); return true; }
+  if (!e.shiftKey && e.code === 'Backspace') {
+    const s = state.sessions.find((x) => x.id === current);
+    if (s) kill(s);
+    return true;
+  }
   if (e.shiftKey && e.code === 'KeyN') { openDialog('claude'); return true; }
   if (e.shiftKey && e.code === 'KeyT') { openDialog('shell'); return true; }
   if (e.shiftKey && e.code === 'KeyF') { toggleFiles(); return true; }
@@ -515,7 +534,7 @@ function globalShortcut(e) {
     toast(`Auto-next ${box.checked ? 'on' : 'off'}`);
     return true;
   }
-  if (e.shiftKey && (e.code === 'ArrowUp' || e.code === 'ArrowDown')) {
+  if (e.code === 'ArrowUp' || e.code === 'ArrowDown') {
     const all = ordered().flat();
     if (!all.length) return true;
     const i = all.findIndex((s) => s.id === current);
@@ -566,6 +585,8 @@ function setFontSize(n) {
 
 document.addEventListener('keydown', (e) => {
   if ($('#dlg').open) return;
+  // Already handled by the terminal's key handler (the event still bubbles up here).
+  if (e.defaultPrevented) return;
   if (e.ctrlKey && !e.altKey && e.code === 'Backquote' && !e.target.closest?.('.term')) { e.preventDefault(); toggleShell(); return; }
   if (globalShortcut(e)) e.preventDefault();
 });
@@ -652,13 +673,23 @@ const dlg = $('#dlg');
 const DEFAULT_CWD = '~/hub';
 let convTimer = null;
 
-async function openDialog(kind) {
+// The cwd the new-session dialog would suggest: the current session's, else the last used.
+function defaultCwd() {
   const cur = state.sessions.find((s) => s.id === current);
-  dlg.querySelector(`input[name=kind][value=${kind}]`).checked = true;
-  dlg.classList.toggle('shell', kind === 'shell');
   // Claude Code never remembers trust for ~ itself, so default to a trusted subfolder.
   const prev = cur?.cwd || localStorageGet('lastCwd');
-  $('#f-cwd').value = !prev || prev === '~' ? DEFAULT_CWD : prev;
+  return !prev || prev === '~' ? DEFAULT_CWD : prev;
+}
+
+async function quickClaude() {
+  try { await create({ kind: 'claude', cwd: defaultCwd(), name: '' }); }
+  catch (err) { toast(err.message, true); }
+}
+
+async function openDialog(kind) {
+  dlg.querySelector(`input[name=kind][value=${kind}]`).checked = true;
+  dlg.classList.toggle('shell', kind === 'shell');
+  $('#f-cwd').value = defaultCwd();
   $('#f-name').value = '';
   $('#dlg-err').textContent = '';
   dlg.showModal();

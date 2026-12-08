@@ -34,7 +34,8 @@ closing the browser does not affect the sessions; reopen the page and they are t
   is not focused (only while the page/app window is open; no web push).
 - `+ Claude` / `+ Shell`: pick directory, optional name, and for Claude a new,
   continued or older conversation to resume.
-- Keys (F1 or the sidebar button shows them all): Alt+1‥9 switch, Alt+Shift+↑/↓ previous/next, Alt+Shift+N new Claude,
+- Keys (F1 or the sidebar button shows them all): Alt+1‥9 switch, Alt+↑/↓ previous/next,
+  Alt+Enter new Claude right away (current folder), Alt+Shift+N new Claude (dialog), Alt+Backspace close session,
   Alt+Shift+T new shell, Alt+Shift+F files, Alt+Shift+J next session waiting for you,
   Alt+Shift+A toggle Auto-next, Ctrl+` session shell, Shift+Enter newline in Claude, Ctrl+V paste,
   Ctrl+C copies when text is selected, Ctrl+= / Ctrl+- font size. Double-click a name
