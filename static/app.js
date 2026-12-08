@@ -23,11 +23,37 @@ function connectEvents() {
     if (msg.open) { openFor(msg.open.session, msg.open.path, msg.open.dir); return; }
     if (msg.code) { codeRequest(msg.code.path); return; }
     if (msg.copy) { showCopy(msg.copy.text, msg.copy.session); return; }
+    checkBuild(msg.build);
     state = msg;
     onState();
   };
   ws.onclose = () => { $('#conn').classList.remove('ok'); setTimeout(connectEvents, 1000); };
 }
+
+// ------------------------------------------------------------ self-update
+
+let loadedBuild = null;
+// The hub restarts on upgrade; the events socket reconnects and reports the new build.
+function checkBuild(build) {
+  if (!build) return;
+  loadedBuild ??= build;
+  if (build === loadedBuild) return;
+  // Nobody is looking: take the update right away (tmux keeps the sessions).
+  if (document.hidden) { hardReload(); return; }
+  const n = $('#update');
+  n.hidden = false;
+}
+
+async function hardReload() {
+  try {
+    const reg = await navigator.serviceWorker?.getRegistration();
+    await reg?.update();
+    for (const k of await caches.keys()) await caches.delete(k);
+  } catch { }
+  location.reload();
+}
+
+document.addEventListener('visibilitychange', () => { if (document.hidden && !$('#update').hidden) hardReload(); });
 
 function onState() {
   $('#host').textContent = state.host || 'hub';
@@ -441,6 +467,8 @@ function showKeys() {
   d.showModal();
 }
 $('#keys-btn').onclick = showKeys;
+$('#update-btn').onclick = hardReload;
+$('#reload-btn').onclick = hardReload;
 $('#keys').addEventListener('close', () => terms.get(current)?.term.focus());
 
 /** `claude-hub copy`: show the text with a Copy button (Esc or Copy closes it). */
@@ -571,20 +599,47 @@ function waitFor(id) {
   });
 }
 
+// In-app replacement for prompt/confirm/alert. Resolves to the input value (or true
+// without an input) on OK, null on cancel. `value` set => text input; `ok: null` => no Cancel.
+function ask({ title, text = '', value, ok = 'OK', danger = false }) {
+  const d = $('#ask');
+  const input = $('#ask-input');
+  $('#ask-title').textContent = title;
+  $('#ask-text').textContent = text;
+  $('#ask-text').hidden = !text;
+  input.hidden = value === undefined;
+  input.value = value ?? '';
+  $('#ask-ok').textContent = ok ?? 'OK';
+  $('#ask-ok').classList.toggle('danger', danger);
+  $('#ask-cancel').hidden = ok === null;
+  d.returnValue = '';
+  d.showModal();
+  if (value !== undefined) input.select(); else $('#ask-ok').focus();
+  return new Promise((resolve) => d.addEventListener('close', () => {
+    terms.get(current)?.term.focus();
+    resolve(d.returnValue === 'ok' ? (value !== undefined ? input.value : true) : null);
+  }, { once: true }));
+}
+
 async function rename(s) {
-  const name = prompt('Rename session', s.name);
+  const name = await ask({ title: 'Rename session', value: s.name, ok: 'Rename' });
   if (name && name.trim() && name !== s.name) await api('POST', `/api/sessions/${s.id}/rename`, { name });
 }
 
 async function kill(s) {
-  const what = s.kind === 'claude' ? 'Claude session' : 'shell';
-  if (!confirm(`Close ${what} "${s.name}"? This ends the process${s.kind === 'claude' ? ' (it can be resumed later from Ended)' : ''}.`)) return;
+  // Idle (green) Claude sessions have nothing in flight and can be resumed from Ended: no confirmation.
+  const idle = s.kind === 'claude' && s.status === 'idle';
+  if (!idle) {
+    const what = s.kind === 'claude' ? 'Claude session' : 'shell';
+    const text = `This ends the process${s.kind === 'claude' ? ' (it can be resumed later from Ended)' : ''}.`;
+    if (!await ask({ title: `Close ${what} "${s.name}"?`, text, ok: 'Close', danger: true })) return;
+  }
   await api('DELETE', `/api/sessions/${s.id}`);
 }
 
 async function resume(e) {
   try { await create({ kind: 'claude', cwd: e.cwd, name: e.name, resume: e.claude_sid }); }
-  catch (err) { alert(err.message); }
+  catch (err) { toast(err.message, true); }
 }
 
 async function forget(e) {
@@ -1000,8 +1055,8 @@ function sshHost() {
   return localStorageGet('sshHost') || state.host || 'localhost';
 }
 
-function askSshHost() {
-  const h = prompt('SSH host (alias in your ~/.ssh/config) that VS Code Remote-SSH uses for this machine:', sshHost());
+async function askSshHost() {
+  const h = await ask({ title: 'VS Code SSH host', text: 'Host alias in your ~/.ssh/config that Remote-SSH uses for this machine.', value: sshHost(), ok: 'Save' });
   if (h && h.trim()) localStorageSet('sshHost', h.trim());
 }
 

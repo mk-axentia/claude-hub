@@ -201,6 +201,7 @@ async fn auth(State(app): State<App>, req: Request, next: Next) -> Response {
 
 macro_rules! embedded {
     ($($name:literal => $mime:literal),* $(,)?) => {
+        const EMBEDDED: &[&str] = &[$($name),*];
         fn embedded(name: &str) -> Option<(&'static str, &'static [u8])> {
             match name {
                 $($name => Some(($mime, include_bytes!(concat!("../static/", $name)))),)*
@@ -228,19 +229,41 @@ embedded! {
 }
 
 /// Serve from disk when CLAUDE_HUB_STATIC is set (development), else embedded.
-fn asset(name: &str) -> Response {
-    let Some((mime, bytes)) = embedded(name) else {
-        return StatusCode::NOT_FOUND.into_response();
-    };
+fn load(name: &str) -> Option<(&'static str, Vec<u8>)> {
+    let (mime, bytes) = embedded(name)?;
     let body = match std::env::var("CLAUDE_HUB_STATIC") {
         Ok(dir) => std::fs::read(std::path::Path::new(&dir).join(name)).unwrap_or_else(|_| bytes.to_vec()),
         Err(_) => bytes.to_vec(),
     };
-    ([(header::CONTENT_TYPE, mime), (header::CACHE_CONTROL, "no-cache")], body).into_response()
+    Some((mime, body))
 }
 
+fn asset(name: &str) -> Response {
+    match load(name) {
+        Some((mime, body)) => ([(header::CONTENT_TYPE, mime), (header::CACHE_CONTROL, "no-cache")], body).into_response(),
+        None => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+/// Identifies the UI build: changes whenever any embedded asset does, so open
+/// browsers can tell the hub was upgraded and reload.
+fn build_id() -> &'static str {
+    static ID: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    ID.get_or_init(|| {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        for name in EMBEDDED {
+            embedded(name).map(|(_, b)| b).hash(&mut h);
+        }
+        format!("{:x}", h.finish())
+    })
+}
+
+/// index.html with asset URLs tagged by build, so a reload never mixes versions.
 async fn index() -> Response {
-    asset("index.html")
+    let (mime, body) = load("index.html").expect("index.html is embedded");
+    let html = String::from_utf8_lossy(&body).replace("__BUILD__", build_id());
+    ([(header::CONTENT_TYPE, mime), (header::CACHE_CONTROL, "no-cache")], html).into_response()
 }
 
 async fn static_file(Path(file): Path<String>) -> Response {
@@ -327,7 +350,7 @@ async fn poll(app: App, tx: watch::Sender<Arc<String>>) {
             if *p != before {
                 save(&p);
             }
-            serde_json::json!({ "host": host, "home": home, "sessions": live, "ended": p.ended, "shown": p.shown }).to_string()
+            serde_json::json!({ "build": build_id(), "host": host, "home": home, "sessions": live, "ended": p.ended, "shown": p.shown }).to_string()
         };
         if **tx.borrow() != json {
             tx.send_replace(Arc::new(json));

@@ -8,8 +8,8 @@
 <link rel="manifest" href="/manifest.webmanifest">
 <link rel="apple-touch-icon" href="/static/icon-192.png">
 <meta name="theme-color" content="#1c1f26">
-<link rel="stylesheet" href="/static/vendor/xterm.css">
-<link rel="stylesheet" href="/static/app.css">
+<link rel="stylesheet" href="/static/vendor/xterm.css?v=__BUILD__">
+<link rel="stylesheet" href="/static/app.css?v=__BUILD__">
 </head>
 <body>
 <aside id="side">
@@ -19,6 +19,7 @@
     <label id="auto-next-box" title="After you answer a session, jump to the next one waiting for you (Alt+Shift+A). Alt+Shift+J jumps once.">
       <input type="checkbox" id="auto-next"> Auto-next
     </label>
+    <button id="reload-btn" class="icon" title="Reload the hub UI (fetches the latest version)">⟳</button>
     <button id="hide-side" class="icon only-narrow" title="Hide sidebar">‹</button>
   </header>
   <div class="new">
@@ -31,6 +32,7 @@
     <summary>Ended <span id="ended-count"></span></summary>
     <div id="ended"></div>
   </details>
+  <div id="update" hidden>Hub updated. <button id="update-btn" class="primary">Reload</button></div>
   <footer>
     <button id="keys-btn" class="icon" title="Keyboard shortcuts (F1)">⌨ Keyboard shortcuts <kbd>F1</kbd></button>
   </footer>
@@ -92,6 +94,18 @@
   </div>
 </dialog>
 
+<dialog id="ask">
+  <form method="dialog">
+    <h3 id="ask-title"></h3>
+    <p id="ask-text"></p>
+    <input id="ask-input" autocomplete="off" spellcheck="false">
+    <div class="actions">
+      <button type="button" id="ask-cancel" onclick="this.closest('dialog').close()">Cancel</button>
+      <button value="ok" id="ask-ok" class="primary">OK</button>
+    </div>
+  </form>
+</dialog>
+
 <dialog id="dlg">
   <form method="dialog" id="dlg-form">
     <h3>New session</h3>
@@ -117,11 +131,11 @@
   </form>
 </dialog>
 
-<script src="/static/vendor/xterm.js"></script>
-<script src="/static/vendor/addon-fit.js"></script>
-<script src="/static/vendor/addon-web-links.js"></script>
-<script src="/static/vendor/addon-unicode11.js"></script>
-<script src="/static/vendor/addon-clipboard.js"></script>
-<script src="/static/app.js"></script>
+<script src="/static/vendor/xterm.js?v=__BUILD__"></script>
+<script src="/static/vendor/addon-fit.js?v=__BUILD__"></script>
+<script src="/static/vendor/addon-web-links.js?v=__BUILD__"></script>
+<script src="/static/vendor/addon-unicode11.js?v=__BUILD__"></script>
+<script src="/static/vendor/addon-clipboard.js?v=__BUILD__"></script>
+<script src="/static/app.js?v=__BUILD__"></script>
 </body>
 </html>
