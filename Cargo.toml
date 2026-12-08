@@ -1,0 +1,18 @@
+[package]
+name = "claude-hub"
+version = "0.1.0"
+edition = "2024"
+description = "Browser hub for long-lived Claude Code and shell sessions on a remote machine"
+
+[dependencies]
+anyhow = "1"
+axum = { version = "0.8", features = ["ws"] }
+futures-util = "0.3"
+portable-pty = "0.9"
+rand = "0.9"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["full"] }
+
+[profile.release]
+strip = true

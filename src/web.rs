@@ -1,0 +1,635 @@
+//! HTTP + WebSocket server. Binds to localhost only; reach it through an SSH tunnel.
+
+use crate::{history, paths, tmux};
+use axum::{
+    Json, Router,
+    extract::{
+        Path, Query, Request, State, WebSocketUpgrade,
+        ws::{Message, WebSocket},
+    },
+    http::{HeaderMap, StatusCode, header},
+    middleware::{self, Next},
+    response::{Html, IntoResponse, Redirect, Response},
+    routing::{delete, get, post},
+};
+use futures_util::{SinkExt, StreamExt};
+use portable_pty::{CommandBuilder, PtySize, native_pty_system};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::HashSet,
+    io::{Read, Write},
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+use tokio::sync::{mpsc, watch};
+
+const COOKIE: &str = "claude_hub_token";
+
+#[derive(Clone)]
+struct App {
+    token: Arc<String>,
+    state: watch::Receiver<Arc<String>>,
+    persisted: Arc<Mutex<Persisted>>,
+    kick: Arc<tokio::sync::Notify>,
+    opens: tokio::sync::broadcast::Sender<String>,
+}
+
+#[derive(Serialize, Deserialize, Default, Clone, PartialEq)]
+struct Persisted {
+    live: Vec<Seen>,
+    ended: Vec<Ended>,
+}
+
+#[derive(Serialize, Deserialize, Clone, PartialEq)]
+struct Seen {
+    id: String,
+    name: String,
+    kind: String,
+    cwd: String,
+    claude_sid: String,
+    title: String,
+}
+
+#[derive(Serialize, Deserialize, Clone, PartialEq)]
+struct Ended {
+    name: String,
+    cwd: String,
+    claude_sid: String,
+    title: String,
+    ended: u64,
+}
+
+pub async fn serve() -> anyhow::Result<()> {
+    tmux::init()?;
+    let token = paths::token()?;
+    let persisted: Persisted = std::fs::read_to_string(paths::state_file())
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default();
+    let (tx, rx) = watch::channel(Arc::new(String::new()));
+    let app = App {
+        token: Arc::new(token),
+        state: rx,
+        persisted: Arc::new(Mutex::new(persisted)),
+        kick: Arc::new(tokio::sync::Notify::new()),
+        opens: tokio::sync::broadcast::channel(16).0,
+    };
+    tokio::spawn(poll(app.clone(), tx));
+
+    let router = Router::new()
+        .route("/", get(index))
+        .route("/static/{*file}", get(static_file))
+        .route("/api/events", get(events_ws))
+        .route("/api/sessions", post(create_session))
+        .route("/api/sessions/{id}/rename", post(rename_session))
+        .route("/api/sessions/{id}", delete(kill_session))
+        .route("/api/ended/{sid}", delete(forget_ended))
+        .route("/api/history", get(conversations))
+        .route("/api/dirs", get(dirs))
+        .route("/api/term/{id}", get(term_ws))
+        .route("/api/file", get(file))
+        .route("/api/open", post(open_file))
+        .route(
+            "/api/upload",
+            post(upload).layer(axum::extract::DefaultBodyLimit::max(MAX_FILE)),
+        )
+        .layer(middleware::from_fn_with_state(app.clone(), auth))
+        .with_state(app);
+
+    let addr = std::net::SocketAddr::from(([127, 0, 0, 1], paths::port()));
+    let listener = tokio::net::TcpListener::bind(addr).await?;
+    eprintln!("claude-hub listening on http://{addr}");
+    axum::serve(listener, router).await?;
+    Ok(())
+}
+
+// ---------------------------------------------------------------- auth
+
+fn local_host(host: &str) -> bool {
+    let name = host.rsplit_once(':').map_or(host, |(h, _)| h);
+    matches!(name, "localhost" | "127.0.0.1" | "[::1]")
+}
+
+fn cookie_token(headers: &HeaderMap) -> Option<String> {
+    headers
+        .get_all(header::COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(';'))
+        .find_map(|kv| kv.trim().strip_prefix(&format!("{COOKIE}=")).map(String::from))
+}
+
+fn eq_ct(a: &str, b: &str) -> bool {
+    a.len() == b.len() && a.bytes().zip(b.bytes()).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+}
+
+async fn auth(State(app): State<App>, req: Request, next: Next) -> Response {
+    let headers = req.headers();
+    let host = headers.get(header::HOST).and_then(|h| h.to_str().ok()).unwrap_or("");
+    // Guards against DNS rebinding: only accept requests addressed to localhost.
+    if !local_host(host) {
+        return (StatusCode::FORBIDDEN, "forbidden host").into_response();
+    }
+    // Cross-site requests (other tabs on the laptop) are rejected.
+    if let Some(origin) = headers.get(header::ORIGIN).and_then(|o| o.to_str().ok()) {
+        if origin != format!("http://{host}") {
+            return (StatusCode::FORBIDDEN, "forbidden origin").into_response();
+        }
+    }
+    if req.uri().path() == "/" {
+        if let Some(t) = req
+            .uri()
+            .query()
+            .and_then(|q| q.split('&').find_map(|kv| kv.strip_prefix("token=")))
+        {
+            if eq_ct(t, &app.token) {
+                let cookie = format!(
+                    "{COOKIE}={t}; Path=/; HttpOnly; SameSite=Strict; Max-Age=31536000"
+                );
+                return ([(header::SET_COOKIE, cookie)], Redirect::to("/")).into_response();
+            }
+        }
+    }
+    let bearer = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "))
+        .map(String::from);
+    if cookie_token(headers).or(bearer).is_some_and(|t| eq_ct(&t, &app.token)) {
+        return next.run(req).await;
+    }
+    if req.uri().path() == "/" {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Html("<body style='font-family:sans-serif;background:#111;color:#ddd;padding:2em'>\
+                  <h2>claude-hub</h2><p>Not signed in. On kallerx run <code>claude-hub url</code> \
+                  and open the printed link once.</p></body>"),
+        )
+            .into_response();
+    }
+    (StatusCode::UNAUTHORIZED, "unauthorized").into_response()
+}
+
+// ---------------------------------------------------------------- static
+
+macro_rules! embedded {
+    ($($name:literal => $mime:literal),* $(,)?) => {
+        fn embedded(name: &str) -> Option<(&'static str, &'static [u8])> {
+            match name {
+                $($name => Some(($mime, include_bytes!(concat!("../static/", $name)))),)*
+                _ => None,
+            }
+        }
+    };
+}
+
+embedded! {
+    "index.html" => "text/html; charset=utf-8",
+    "app.js" => "text/javascript; charset=utf-8",
+    "app.css" => "text/css; charset=utf-8",
+    "favicon.svg" => "image/svg+xml",
+    "vendor/xterm.js" => "text/javascript; charset=utf-8",
+    "vendor/xterm.css" => "text/css; charset=utf-8",
+    "vendor/addon-fit.js" => "text/javascript; charset=utf-8",
+    "vendor/addon-web-links.js" => "text/javascript; charset=utf-8",
+    "vendor/addon-unicode11.js" => "text/javascript; charset=utf-8",
+    "vendor/addon-clipboard.js" => "text/javascript; charset=utf-8",
+}
+
+/// Serve from disk when CLAUDE_HUB_STATIC is set (development), else embedded.
+fn asset(name: &str) -> Response {
+    let Some((mime, bytes)) = embedded(name) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let body = match std::env::var("CLAUDE_HUB_STATIC") {
+        Ok(dir) => std::fs::read(std::path::Path::new(&dir).join(name)).unwrap_or_else(|_| bytes.to_vec()),
+        Err(_) => bytes.to_vec(),
+    };
+    ([(header::CONTENT_TYPE, mime), (header::CACHE_CONTROL, "no-cache")], body).into_response()
+}
+
+async fn index() -> Response {
+    asset("index.html")
+}
+
+async fn static_file(Path(file): Path<String>) -> Response {
+    asset(&file)
+}
+
+// ---------------------------------------------------------------- state
+
+fn hostname() -> String {
+    std::fs::read_to_string("/etc/hostname")
+        .map(|h| h.trim().to_string())
+        .unwrap_or_else(|_| "host".into())
+}
+
+async fn poll(app: App, tx: watch::Sender<Arc<String>>) {
+    let host = hostname();
+    loop {
+        let live = tokio::task::spawn_blocking(tmux::list).await.unwrap_or_default();
+        let json = {
+            let mut p = app.persisted.lock().unwrap();
+            let before = p.clone();
+            let ids: HashSet<&str> = live.iter().map(|s| s.id.as_str()).collect();
+            let live_sids: HashSet<&str> = live
+                .iter()
+                .map(|s| s.claude_sid.as_str())
+                .filter(|s| !s.is_empty())
+                .collect();
+            let now = tmux::now_ms();
+            let gone: Vec<Seen> = p
+                .live
+                .iter()
+                .filter(|s| s.kind == "claude" && !s.claude_sid.is_empty() && !ids.contains(s.id.as_str()))
+                .cloned()
+                .collect();
+            for s in gone {
+                p.ended.retain(|e| e.claude_sid != s.claude_sid);
+                p.ended.insert(
+                    0,
+                    Ended { name: s.name, cwd: s.cwd, claude_sid: s.claude_sid, title: s.title, ended: now },
+                );
+            }
+            p.ended.retain(|e| !live_sids.contains(e.claude_sid.as_str()));
+            p.ended.truncate(40);
+            p.live = live
+                .iter()
+                .map(|s| Seen {
+                    id: s.id.clone(),
+                    name: s.name.clone(),
+                    kind: s.kind.clone(),
+                    cwd: s.cwd.clone(),
+                    claude_sid: s.claude_sid.clone(),
+                    title: s.title.clone(),
+                })
+                .collect();
+            if *p != before {
+                save(&p);
+            }
+            serde_json::json!({ "host": host, "sessions": live, "ended": p.ended }).to_string()
+        };
+        if **tx.borrow() != json {
+            tx.send_replace(Arc::new(json));
+        }
+        let _ = tokio::time::timeout(Duration::from_millis(700), app.kick.notified()).await;
+    }
+}
+
+fn save(p: &Persisted) {
+    let path = paths::state_file();
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let tmp = path.with_extension("tmp");
+    if std::fs::write(&tmp, serde_json::to_vec_pretty(p).unwrap_or_default()).is_ok() {
+        let _ = std::fs::rename(tmp, path);
+    }
+}
+
+async fn events_ws(State(app): State<App>, ws: WebSocketUpgrade) -> Response {
+    ws.on_upgrade(move |mut socket| async move {
+        let mut rx = app.state.clone();
+        let mut opens = app.opens.subscribe();
+        let first = rx.borrow_and_update().clone();
+        if socket.send(Message::Text(first.as_str().into())).await.is_err() {
+            return;
+        }
+        loop {
+            tokio::select! {
+                changed = rx.changed() => {
+                    if changed.is_err() { return; }
+                    let s = rx.borrow_and_update().clone();
+                    if socket.send(Message::Text(s.as_str().into())).await.is_err() { return; }
+                }
+                open = opens.recv() => {
+                    if let Ok(o) = open {
+                        if socket.send(Message::Text(o.into())).await.is_err() { return; }
+                    }
+                }
+                msg = socket.recv() => match msg {
+                    Some(Ok(Message::Close(_))) | None | Some(Err(_)) => return,
+                    _ => {}
+                }
+            }
+        }
+    })
+}
+
+// ---------------------------------------------------------------- session API
+
+fn err(e: anyhow::Error) -> Response {
+    (StatusCode::BAD_REQUEST, e.to_string()).into_response()
+}
+
+#[derive(Deserialize)]
+struct CreateReq {
+    kind: String,
+    cwd: String,
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    resume: Option<String>,
+    #[serde(default)]
+    cont: bool,
+}
+
+async fn create_session(State(app): State<App>, Json(req): Json<CreateReq>) -> Response {
+    let launch = match req.kind.as_str() {
+        "shell" => tmux::Launch::Shell,
+        "claude" => tmux::Launch::Claude { resume: req.resume, cont: req.cont },
+        _ => return err(anyhow::anyhow!("unknown kind")),
+    };
+    let res = tokio::task::spawn_blocking(move || tmux::new_session(launch, &req.name, &req.cwd)).await;
+    app.kick.notify_one();
+    match res {
+        Ok(Ok(id)) => Json(serde_json::json!({ "id": id })).into_response(),
+        Ok(Err(e)) => err(e),
+        Err(e) => err(e.into()),
+    }
+}
+
+#[derive(Deserialize)]
+struct RenameReq {
+    name: String,
+}
+
+async fn rename_session(State(app): State<App>, Path(id): Path<String>, Json(req): Json<RenameReq>) -> Response {
+    let name: String = req.name.chars().filter(|c| !c.is_control()).take(60).collect();
+    let res = tokio::task::spawn_blocking(move || tmux::set_option(&id, "@hub_name", name.trim())).await;
+    app.kick.notify_one();
+    match res {
+        Ok(Ok(())) => StatusCode::NO_CONTENT.into_response(),
+        Ok(Err(e)) => err(e),
+        Err(e) => err(e.into()),
+    }
+}
+
+async fn kill_session(State(app): State<App>, Path(id): Path<String>) -> Response {
+    let res = tokio::task::spawn_blocking(move || tmux::kill(&id)).await;
+    app.kick.notify_one();
+    match res {
+        Ok(Ok(())) => StatusCode::NO_CONTENT.into_response(),
+        Ok(Err(e)) => err(e),
+        Err(e) => err(e.into()),
+    }
+}
+
+async fn forget_ended(State(app): State<App>, Path(sid): Path<String>) -> Response {
+    {
+        let mut p = app.persisted.lock().unwrap();
+        p.ended.retain(|e| e.claude_sid != sid);
+        save(&p);
+    }
+    app.kick.notify_one();
+    StatusCode::NO_CONTENT.into_response()
+}
+
+#[derive(Deserialize)]
+struct HistoryQuery {
+    cwd: String,
+}
+
+async fn conversations(Query(q): Query<HistoryQuery>) -> Response {
+    let list = tokio::task::spawn_blocking(move || history::list(&q.cwd, 25)).await.unwrap_or_default();
+    Json(list).into_response()
+}
+
+/// Directory suggestions: git repos directly under $HOME plus session cwds.
+async fn dirs(State(app): State<App>) -> Response {
+    let mut out: Vec<String> = {
+        let p = app.persisted.lock().unwrap();
+        p.live.iter().map(|s| s.cwd.clone()).chain(p.ended.iter().map(|e| e.cwd.clone())).collect()
+    };
+    if let Ok(entries) = std::fs::read_dir(paths::home()) {
+        let mut repos: Vec<String> = entries
+            .flatten()
+            .filter(|e| e.path().join(".git").exists())
+            .map(|e| paths::tilde(&e.path().to_string_lossy()))
+            .collect();
+        repos.sort();
+        out.extend(repos);
+    }
+    out.insert(0, "~".into());
+    let mut seen = HashSet::new();
+    out.retain(|d| seen.insert(d.clone()));
+    Json(out).into_response()
+}
+
+// ---------------------------------------------------------------- terminal bridge
+
+#[derive(Deserialize)]
+struct TermQuery {
+    cols: Option<u16>,
+    rows: Option<u16>,
+}
+
+#[derive(Deserialize)]
+struct Control {
+    cols: u16,
+    rows: u16,
+}
+
+async fn term_ws(Path(id): Path<String>, Query(q): Query<TermQuery>, ws: WebSocketUpgrade) -> Response {
+    let size = PtySize {
+        cols: q.cols.unwrap_or(120).clamp(10, 1000),
+        rows: q.rows.unwrap_or(40).clamp(5, 500),
+        pixel_width: 0,
+        pixel_height: 0,
+    };
+    ws.on_upgrade(move |socket| async move {
+        if let Err(e) = bridge(socket, id, size).await {
+            eprintln!("terminal bridge: {e:#}");
+        }
+    })
+}
+
+/// One tmux client per browser connection. Closing the socket only detaches.
+async fn bridge(socket: WebSocket, id: String, size: PtySize) -> anyhow::Result<()> {
+    let pair = native_pty_system().openpty(size)?;
+    let mut cmd = CommandBuilder::new("tmux");
+    cmd.args(["-L", tmux::SOCKET, "-f"]);
+    cmd.arg(paths::tmux_conf());
+    cmd.args(["attach-session", "-t", &format!("={id}")]);
+    cmd.env("TERM", "xterm-256color");
+    cmd.env("COLORTERM", "truecolor");
+    let mut child = pair.slave.spawn_command(cmd)?;
+    drop(pair.slave);
+    let master = pair.master;
+    let mut reader = master.try_clone_reader()?;
+    let mut writer = master.take_writer()?;
+
+    let (out_tx, mut out_rx) = mpsc::channel::<Vec<u8>>(64);
+    std::thread::spawn(move || {
+        let mut buf = vec![0u8; 64 * 1024];
+        loop {
+            match reader.read(&mut buf) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    if out_tx.blocking_send(buf[..n].to_vec()).is_err() {
+                        break;
+                    }
+                }
+            }
+        }
+    });
+    let (in_tx, in_rx) = std::sync::mpsc::channel::<Vec<u8>>();
+    std::thread::spawn(move || {
+        for chunk in in_rx {
+            if writer.write_all(&chunk).and_then(|_| writer.flush()).is_err() {
+                break;
+            }
+        }
+    });
+
+    let (mut sink, mut stream) = socket.split();
+    loop {
+        tokio::select! {
+            out = out_rx.recv() => match out {
+                Some(data) => {
+                    if sink.send(Message::Binary(data.into())).await.is_err() { break; }
+                }
+                None => {
+                    let _ = sink.send(Message::Close(None)).await;
+                    break;
+                }
+            },
+            msg = stream.next() => match msg {
+                Some(Ok(Message::Binary(data))) => { let _ = in_tx.send(data.to_vec()); }
+                Some(Ok(Message::Text(text))) => {
+                    if let Ok(c) = serde_json::from_str::<Control>(text.as_str()) {
+                        let _ = master.resize(PtySize {
+                            cols: c.cols.clamp(10, 1000),
+                            rows: c.rows.clamp(5, 500),
+                            pixel_width: 0,
+                            pixel_height: 0,
+                        });
+                    }
+                }
+                Some(Ok(Message::Close(_))) | None | Some(Err(_)) => break,
+                _ => {}
+            }
+        }
+    }
+    // Dropping portable-pty's writer sends "\n" + EOF to the pty. The tmux client
+    // must be gone before that, or it forwards them into the session and the
+    // shell exits. So: kill and reap the client first, then release the writer.
+    let _ = child.kill();
+    tokio::task::spawn_blocking(move || child.wait()).await.ok();
+    drop(in_tx);
+    Ok(())
+}
+
+// ---------------------------------------------------------------- files
+
+const MAX_FILE: usize = 64 * 1024 * 1024;
+
+fn mime_for(path: &std::path::Path) -> &'static str {
+    let ext = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+    match ext.as_str() {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "bmp" => "image/bmp",
+        "ico" => "image/x-icon",
+        "avif" => "image/avif",
+        "svg" => "image/svg+xml",
+        "pdf" => "application/pdf",
+        "html" | "htm" => "text/html; charset=utf-8",
+        "mp4" => "video/mp4",
+        "webm" => "video/webm",
+        "json" => "application/json; charset=utf-8",
+        _ => "text/plain; charset=utf-8",
+    }
+}
+
+/// Resolve `path` (absolute, `~/…` or relative to `cwd`).
+fn resolve(path: &str, cwd: Option<&str>) -> std::path::PathBuf {
+    let p = paths::expand(path);
+    if p.is_absolute() {
+        p
+    } else {
+        paths::expand(cwd.unwrap_or("~")).join(p)
+    }
+}
+
+#[derive(Deserialize)]
+struct FileQuery {
+    path: String,
+    cwd: Option<String>,
+}
+
+/// Serve a file from this machine for the preview panel. Responses are
+/// sandboxed (opaque origin), so an HTML/SVG file cannot call the hub API.
+async fn file(Query(q): Query<FileQuery>) -> Response {
+    let path = resolve(&q.path, q.cwd.as_deref());
+    let meta = match tokio::fs::metadata(&path).await {
+        Ok(m) if m.is_file() => m,
+        _ => return (StatusCode::NOT_FOUND, format!("not found: {}", path.display())).into_response(),
+    };
+    if meta.len() as usize > MAX_FILE {
+        return (StatusCode::PAYLOAD_TOO_LARGE, "file too large").into_response();
+    }
+    match tokio::fs::read(&path).await {
+        Ok(body) => (
+            [
+                (header::CONTENT_TYPE, mime_for(&path)),
+                (header::CACHE_CONTROL, "no-cache"),
+                (header::CONTENT_SECURITY_POLICY, "sandbox allow-scripts allow-popups"),
+                (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+            ],
+            body,
+        )
+            .into_response(),
+        Err(e) => err(e.into()),
+    }
+}
+
+#[derive(Deserialize, Serialize)]
+struct OpenReq {
+    path: String,
+    #[serde(default)]
+    session: String,
+}
+
+/// `claude-hub open <file>`: show a file in the browser's preview panel.
+async fn open_file(State(app): State<App>, Json(req): Json<OpenReq>) -> Response {
+    let path = resolve(&req.path, None);
+    if !path.is_file() {
+        return err(anyhow::anyhow!("not a file: {}", path.display()));
+    }
+    let msg = serde_json::json!({ "open": { "path": path.to_string_lossy(), "session": req.session } });
+    let delivered = app.opens.send(msg.to_string()).unwrap_or(0);
+    Json(serde_json::json!({ "browsers": delivered })).into_response()
+}
+
+#[derive(Deserialize)]
+struct UploadQuery {
+    name: Option<String>,
+}
+
+/// Save a pasted/dropped file under ~/.cache/claude-hub/uploads and return its path.
+async fn upload(Query(q): Query<UploadQuery>, body: axum::body::Bytes) -> Response {
+    let dir = paths::home().join(".cache/claude-hub/uploads");
+    if let Err(e) = tokio::fs::create_dir_all(&dir).await {
+        return err(e.into());
+    }
+    let original = q.name.unwrap_or_else(|| "pasted.png".into());
+    let clean: String = std::path::Path::new(&original)
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') { c } else { '_' })
+        .collect();
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let path = dir.join(format!("{stamp}-{}-{}", paths::random_hex(2), clean.trim_start_matches('.')));
+    match tokio::fs::write(&path, &body).await {
+        Ok(()) => Json(serde_json::json!({ "path": path.to_string_lossy() })).into_response(),
+        Err(e) => err(e.into()),
+    }
+}

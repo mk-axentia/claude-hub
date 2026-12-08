@@ -1,0 +1,16 @@
+[Unit]
+Description=claude-hub: browser hub for persistent Claude Code and shell sessions
+After=default.target
+
+[Service]
+ExecStart=%h/.local/bin/claude-hub serve
+Restart=on-failure
+RestartSec=2
+# Only stop the daemon on restart/upgrade; the tmux server holding the
+# sessions lives in the same cgroup and must survive.
+KillMode=process
+Environment=SSH_AUTH_SOCK=%t/ssh-agent.socket
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin
+
+[Install]
+WantedBy=default.target

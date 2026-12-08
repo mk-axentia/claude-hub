@@ -1,0 +1,101 @@
+mod history;
+mod hook;
+mod paths;
+mod tmux;
+mod web;
+
+const USAGE: &str = "claude-hub — persistent Claude Code / shell sessions in the browser
+
+usage:
+  claude-hub serve            run the server (systemd user service)
+  claude-hub url              print the sign-in link (open once on the laptop)
+  claude-hub ls               list sessions
+  claude-hub attach <name|id> attach to a session in this terminal (detach: close the terminal)
+  claude-hub new [claude|shell] [dir]   start a session (default: claude in current dir)
+  claude-hub open <file>      show an image/PDF/HTML file in the browser preview panel
+  claude-hub hook <event>     internal: called by Claude Code hooks";
+
+fn main() -> anyhow::Result<()> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let arg = |i: usize| args.get(i).map(String::as_str);
+    match arg(0) {
+        Some("serve") => {
+            // Sessions must not inherit the environment of a Claude Code process
+            // that happened to start the server.
+            for (k, _) in std::env::vars() {
+                if k.starts_with("CLAUDE") && k != "CLAUDE_HUB_PORT" && k != "CLAUDE_HUB_STATIC" {
+                    // SAFETY: single-threaded at this point, before the runtime starts.
+                    unsafe { std::env::remove_var(k) };
+                }
+            }
+            tokio::runtime::Runtime::new()?.block_on(web::serve())
+        }
+        Some("hook") => hook::run(arg(1).unwrap_or("")),
+        Some("url") => {
+            println!("http://localhost:{}/?token={}", paths::port(), paths::token()?);
+            Ok(())
+        }
+        Some("open") => match arg(1) {
+            Some(file) => open(file),
+            None => anyhow::bail!("usage: claude-hub open <file>"),
+        },
+        Some("ls") => {
+            for s in tmux::list() {
+                println!("{:<8} {:<7} {:<9} {:<24} {}", s.id, s.kind, s.status, s.name, s.cwd);
+            }
+            Ok(())
+        }
+        Some("attach") => match arg(1) {
+            Some(target) => Err(tmux::exec_attach(target)),
+            None => anyhow::bail!("usage: claude-hub attach <name|id>"),
+        },
+        Some("new") => {
+            let launch = match arg(1).unwrap_or("claude") {
+                "shell" => tmux::Launch::Shell,
+                _ => tmux::Launch::Claude { resume: None, cont: false },
+            };
+            let cwd = match arg(2) {
+                Some(d) => d.to_string(),
+                None => std::env::current_dir()?.to_string_lossy().into_owned(),
+            };
+            let id = tmux::new_session(launch, "", &cwd)?;
+            println!("{id}");
+            Ok(())
+        }
+        _ => {
+            println!("{USAGE}");
+            Ok(())
+        }
+    }
+}
+
+/// Ask the running server to show a file in every connected browser.
+fn open(file: &str) -> anyhow::Result<()> {
+    let path = std::fs::canonicalize(file)?;
+    let body = serde_json::json!({
+        "path": path.to_string_lossy(),
+        "session": std::env::var("HUB_ID").unwrap_or_default(),
+    })
+    .to_string();
+    let out = std::process::Command::new("curl")
+        .args(["-sS", "--fail-with-body", "-m", "5", "-H", "Content-Type: application/json"])
+        .arg("-H")
+        .arg(format!("Authorization: Bearer {}", paths::token()?))
+        .args(["--data-binary", &body])
+        .arg(format!("http://127.0.0.1:{}/api/open", paths::port()))
+        .output()?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    if !out.status.success() {
+        anyhow::bail!("hub refused: {}{}", text, String::from_utf8_lossy(&out.stderr));
+    }
+    let browsers = serde_json::from_str::<serde_json::Value>(&text)
+        .ok()
+        .and_then(|v| v["browsers"].as_u64())
+        .unwrap_or(0);
+    if browsers == 0 {
+        eprintln!("no browser connected to the hub; nothing shown");
+    } else {
+        println!("shown in {browsers} browser window(s): {}", path.display());
+    }
+    Ok(())
+}

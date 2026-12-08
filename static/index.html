@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>claude-hub</title>
+<link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/static/vendor/xterm.css">
+<link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+<aside id="side">
+  <header>
+    <span id="conn" class="conn" title="connection to hub"></span>
+    <span id="host">hub</span>
+    <button id="hide-side" class="icon only-narrow" title="Hide sidebar">‹</button>
+  </header>
+  <div class="new">
+    <button id="new-claude" title="New Claude session (Alt+Shift+N)">+ Claude</button>
+    <button id="new-shell" title="New shell (Alt+Shift+T)">+ Shell</button>
+  </div>
+  <div id="list"></div>
+  <details id="ended-box">
+    <summary>Ended <span id="ended-count"></span></summary>
+    <div id="ended"></div>
+  </details>
+  <footer>
+    <span>Alt+1‥9 switch · Alt+Shift+N/T new</span>
+    <span>Shift+drag: native select</span>
+  </footer>
+</aside>
+<main>
+  <button id="show-side" class="icon only-narrow" title="Sessions">☰</button>
+  <div id="terms"></div>
+  <div id="empty">
+    <p>No session open.</p>
+    <p><button data-new="claude">+ Claude</button> <button data-new="shell">+ Shell</button></p>
+  </div>
+  <div id="overlay" hidden>reconnecting…</div>
+  <div id="drop" hidden>Drop to upload to the host and paste its path</div>
+  <div id="toast" hidden></div>
+</main>
+<section id="preview" hidden>
+  <div id="pv-grip" title="Drag to resize"></div>
+  <header>
+    <button id="pv-prev" class="icon" title="Previous file">‹</button>
+    <span id="pv-pos"></span>
+    <button id="pv-next" class="icon" title="Next file">›</button>
+    <span id="pv-name"></span>
+    <a id="pv-tab" target="_blank" rel="noopener" title="Open in new tab">↗</a>
+    <button id="pv-close" class="icon" title="Close preview (Esc)">×</button>
+  </header>
+  <div id="pv-body"></div>
+</section>
+
+<dialog id="dlg">
+  <form method="dialog" id="dlg-form">
+    <h3>New session</h3>
+    <div class="seg">
+      <label><input type="radio" name="kind" value="claude" checked> Claude</label>
+      <label><input type="radio" name="kind" value="shell"> Shell</label>
+    </div>
+    <label class="row">Directory
+      <input id="f-cwd" list="dirs" autocomplete="off" spellcheck="false">
+      <datalist id="dirs"></datalist>
+    </label>
+    <label class="row">Name
+      <input id="f-name" placeholder="defaults to directory name" autocomplete="off">
+    </label>
+    <label class="row claude-only">Conversation
+      <select id="f-conv"></select>
+    </label>
+    <p id="dlg-err" class="err"></p>
+    <div class="actions">
+      <button value="cancel" formnovalidate>Cancel</button>
+      <button value="ok" id="dlg-ok" class="primary">Start</button>
+    </div>
+  </form>
+</dialog>
+
+<script src="/static/vendor/xterm.js"></script>
+<script src="/static/vendor/addon-fit.js"></script>
+<script src="/static/vendor/addon-web-links.js"></script>
+<script src="/static/vendor/addon-unicode11.js"></script>
+<script src="/static/vendor/addon-clipboard.js"></script>
+<script src="/static/app.js"></script>
+</body>
+</html>
