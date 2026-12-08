@@ -81,7 +81,18 @@
       <button id="fx-code" title="Open this folder in VS Code (Shift+click: set SSH host)">VS Code</button>
       <button id="fx-close" class="icon" title="Back to the session (Esc)">×</button>
     </header>
-    <div id="fx-list" tabindex="-1"></div>
+    <div id="fx-split">
+      <div id="fx-list" tabindex="-1"></div>
+      <div id="fx-pv">
+        <header>
+          <span id="fx-name"></span>
+          <button id="fx-show" title="Show in the session's side panel and list it under the session">Show in session</button>
+          <button id="fx-pv-code" class="icon" title="Open in VS Code">⧉</button>
+          <a id="fx-tab" target="_blank" rel="noopener" title="Open in new tab">↗</a>
+        </header>
+        <div id="fx-body" class="pv-body"></div>
+      </div>
+    </div>
   </div>
   <div id="prs" class="fullpage" hidden>
     <header>
