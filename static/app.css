@@ -261,3 +261,19 @@ body.page #preview { display: none; }
 #prs-list .meta { flex: none; color: var(--dim); font-size: 11px; min-width: 2.5em; text-align: right; }
 #prs-list .msg { color: var(--dim); padding: 12px; }
 #prs-list .err { color: var(--err); padding: 6px 12px; font-size: 12px; }
+
+/* Touch devices: type in a normal text box instead of the terminal (phone keyboards'
+   autocorrect re-sends whole words into xterm). */
+body.touch #terms { bottom: var(--cb-h, 90px); }
+#compose { position: absolute; left: 0; right: 0; bottom: 0; background: var(--side); border-top: 1px solid var(--line);
+  padding: 6px 6px calc(6px + env(safe-area-inset-bottom)); display: flex; flex-direction: column; gap: 6px; }
+#compose[hidden] { display: none; }
+#cb-keys { display: flex; gap: 4px; overflow-x: auto; }
+#cb-keys button { flex: 1 0 auto; min-width: 40px; padding: 7px 6px; font: 13px ui-monospace, "Cascadia Mono", Consolas, monospace;
+  background: var(--bg); color: var(--fg); border: 1px solid var(--line); border-radius: 6px; }
+#cb-row { display: flex; gap: 6px; align-items: flex-end; }
+#cb-text { flex: 1; min-width: 0; resize: none; overflow-y: auto; scrollbar-width: none; max-height: 30vh; font: 16px system-ui, sans-serif; padding: 8px 10px;
+  background: var(--bg); color: var(--fg); border: 1px solid var(--line); border-radius: 8px; }
+#cb-send { padding: 9px 14px; font-size: 15px; border-radius: 8px; border: 0; background: var(--accent); color: #fff; }
+body.page #compose { display: none; }
+body.touch .item .key, body.touch #keys-btn { display: none; }

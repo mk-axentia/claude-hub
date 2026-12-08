@@ -6,6 +6,8 @@ const enc = new TextEncoder();
 let state = { host: '', sessions: [], ended: [] };
 let current = (location.hash !== '#new' && decodeURIComponent(location.hash.slice(1))) || localStorageGet('current');
 let firstState = true;
+const TOUCH = window.matchMedia('(pointer: coarse)').matches; // phone/tablet: compose bar
+let lastFocused = null; // terminal the user last tapped
 const terms = new Map(); // id -> { id, term, fit, el, ws, retry, timer }
 const lastStatus = new Map();
 const unseen = new Set();
@@ -274,6 +276,8 @@ function makeTerm(id) {
     if (t.ws && t.ws.readyState === 1) t.ws.send(JSON.stringify({ cols, rows }));
   });
   term.attachCustomKeyEventHandler((e) => keyHandler(e, t));
+  term.textarea.addEventListener('focus', () => { lastFocused = t; });
+  if (TOUCH) term.textarea.readOnly = true; // keyboard only via the compose bar
   term.registerLinkProvider(fileLinks(t));
   terms.set(id, t);
   return t;
@@ -1473,3 +1477,36 @@ window.addEventListener('hashchange', () => {
   if (id === 'new') openDialog('claude');
   else if (id && id !== current) select(id);
 });
+
+// ------------------------------------------------------------ compose bar (touch devices)
+
+// Target: the last tapped terminal (main or its shell drawer) if it is on screen, else the session.
+function composeTarget() {
+  if (lastFocused && lastFocused.el.classList.contains('shown') && terms.get(lastFocused.id) === lastFocused) return lastFocused;
+  return terms.get(current);
+}
+if (TOUCH) {
+  document.body.classList.add('touch');
+  const form = $('#compose'), text = $('#cb-text');
+  form.hidden = false;
+  new ResizeObserver(() => document.body.style.setProperty('--cb-h', form.offsetHeight + 'px')).observe(form);
+  const KEYS = { esc: '\x1b', tab: '\t', stab: '\x1b[Z', up: '\x1b[A', down: '\x1b[B', enter: '\r', ctrlc: '\x03' };
+  const send = (s) => { const t = composeTarget(); if (t) { t.typedAt = Date.now(); sendInput(t, enc.encode(s)); } };
+  const grow = () => { text.style.height = 'auto'; text.style.height = text.scrollHeight + 'px'; };
+  text.addEventListener('input', grow);
+  // Keep the phone keyboard up: don't let the buttons take focus from the text box.
+  for (const b of form.querySelectorAll('button')) b.addEventListener('pointerdown', (e) => e.preventDefault());
+  $('#cb-keys').addEventListener('click', (e) => { const k = e.target.closest('button')?.dataset.key; if (k) send(KEYS[k]); });
+  form.addEventListener('submit', (e) => {
+    e.preventDefault();
+    const t = composeTarget(), v = text.value;
+    if (!t) return;
+    if (v) t.term.paste(v); // bracketed paste when the app asks for it, so newlines don't submit early
+    // Give the app a moment to take the paste before Enter.
+    setTimeout(() => send('\r'), v ? 60 : 0);
+    text.value = ''; grow();
+  });
+  text.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); form.requestSubmit(); }
+  });
+}

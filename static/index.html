@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, interactive-widget=resizes-content">
 <title>claude-hub</title>
 <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
 <link rel="manifest" href="/manifest.webmanifest">
@@ -53,6 +53,21 @@
 <main>
   <button id="show-side" class="icon only-narrow" title="Sessions">☰</button>
   <div id="terms"><div id="drawer-grip" hidden title="Drag to resize the shell"></div></div>
+  <form id="compose" hidden>
+    <div id="cb-keys">
+      <button type="button" data-key="esc">Esc</button>
+      <button type="button" data-key="tab">Tab</button>
+      <button type="button" data-key="stab">⇧Tab</button>
+      <button type="button" data-key="up">↑</button>
+      <button type="button" data-key="down">↓</button>
+      <button type="button" data-key="enter">⏎</button>
+      <button type="button" data-key="ctrlc">^C</button>
+    </div>
+    <div id="cb-row">
+      <textarea id="cb-text" rows="1" enterkeyhint="send" placeholder="Message (empty = Enter)"></textarea>
+      <button id="cb-send" type="submit">Send</button>
+    </div>
+  </form>
   <div id="empty">
     <p>No session open.</p>
     <p><button data-new="claude">+ Claude</button> <button data-new="shell">+ Shell</button></p>
