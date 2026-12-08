@@ -1,6 +1,6 @@
 //! HTTP + WebSocket server. Binds to localhost only; reach it through an SSH tunnel.
 
-use crate::{history, paths, tmux, view};
+use crate::{history, paths, ports, prs, tmux, view};
 use axum::{
     Json, Router,
     extract::{
@@ -28,6 +28,7 @@ const COOKIE: &str = "claude_hub_token";
 #[derive(Clone)]
 struct App {
     token: Arc<String>,
+    proxy_key: Arc<String>,
     state: watch::Receiver<Arc<String>>,
     persisted: Arc<Mutex<Persisted>>,
     kick: Arc<tokio::sync::Notify>,
@@ -78,6 +79,7 @@ pub async fn serve() -> anyhow::Result<()> {
     let (tx, rx) = watch::channel(Arc::new(String::new()));
     let app = App {
         token: Arc::new(token),
+        proxy_key: Arc::new(paths::proxy_key()?),
         state: rx,
         persisted: Arc::new(Mutex::new(persisted)),
         kick: Arc::new(tokio::sync::Notify::new()),
@@ -102,6 +104,9 @@ pub async fn serve() -> anyhow::Result<()> {
         .route("/api/copy", post(copy_text))
         .route("/api/ls", get(list_dir))
         .route("/api/view", get(view_file))
+        .route("/api/prs", get(pull_requests))
+        .route("/api/prs/session", post(pr_session))
+        .route("/api/ports", get(list_ports))
         .route("/manifest.webmanifest", get(|| async { asset("manifest.webmanifest") }))
         .route("/sw.js", get(|| async { asset("sw.js") }))
         .route(
@@ -120,9 +125,11 @@ pub async fn serve() -> anyhow::Result<()> {
 
 // ---------------------------------------------------------------- auth
 
+/// `localhost`, any `*.localhost` (browsers resolve those to loopback themselves, e.g.
+/// `claude.localhost` via a laptop tunnel on port 80), or a loopback address.
 fn local_host(host: &str) -> bool {
     let name = host.rsplit_once(':').map_or(host, |(h, _)| h);
-    matches!(name, "localhost" | "127.0.0.1" | "[::1]")
+    ports::is_local_name(name) || matches!(name, "127.0.0.1" | "[::1]")
 }
 
 fn cookie_token(headers: &HeaderMap) -> Option<String> {
@@ -149,6 +156,9 @@ const PUBLIC: &[&str] = &[
 async fn auth(State(app): State<App>, req: Request, next: Next) -> Response {
     let headers = req.headers();
     let host = headers.get(header::HOST).and_then(|h| h.to_str().ok()).unwrap_or("");
+    if let Some(port) = ports::proxy_port(host) {
+        return ports::handle(req, port, &app.proxy_key).await;
+    }
     // Guards against DNS rebinding: only accept requests addressed to localhost.
     if !local_host(host) {
         return (StatusCode::FORBIDDEN, "forbidden host").into_response();
@@ -423,7 +433,7 @@ struct CreateReq {
 async fn create_session(State(app): State<App>, Json(req): Json<CreateReq>) -> Response {
     let launch = match req.kind.as_str() {
         "shell" => tmux::Launch::Shell,
-        "claude" => tmux::Launch::Claude { resume: req.resume, cont: req.cont },
+        "claude" => tmux::Launch::Claude { resume: req.resume, cont: req.cont, prompt: String::new() },
         _ => return err(anyhow::anyhow!("unknown kind")),
     };
     let res = tokio::task::spawn_blocking(move || {
@@ -800,4 +810,52 @@ async fn view_file(Query(q): Query<FileQuery>) -> Response {
         Ok(Err(e)) => (StatusCode::NOT_FOUND, e.to_string()).into_response(),
         Err(e) => err(e.into()),
     }
+}
+
+/// The user's open pull requests (GitHub + Azure DevOps).
+async fn pull_requests() -> Response {
+    match tokio::task::spawn_blocking(prs::list).await {
+        Ok(listing) => Json(listing).into_response(),
+        Err(e) => err(e.into()),
+    }
+}
+
+/// Start a Claude session about one PR: in its local checkout, with the PR in the system prompt
+/// and in the session's links.
+async fn pr_session(State(app): State<App>, Json(pr): Json<prs::Pr>) -> Response {
+    let res = tokio::task::spawn_blocking(move || {
+        let dir = prs::local_dir(&pr);
+        let cwd = dir.as_ref().map(|(d, _)| d.clone()).unwrap_or_else(|| {
+            let hub = paths::home().join("hub");
+            if hub.is_dir() { hub } else { paths::home() }
+        });
+        let short = pr.repo.rsplit('/').next().unwrap_or(&pr.repo);
+        let mark = if pr.source == "github" { '#' } else { '!' };
+        let launch = tmux::Launch::Claude { resume: None, cont: false, prompt: prs::session_prompt(&pr, dir.as_ref()) };
+        let id = tmux::new_session(launch, &format!("{short} {mark}{}", pr.number), &cwd.to_string_lossy())?;
+        crate::hook::attach(&id, vec![pr.url.clone()], &pr.title)?;
+        anyhow::Ok(id)
+    })
+    .await;
+    app.kick.notify_one();
+    match res {
+        Ok(Ok(id)) => Json(serde_json::json!({ "id": id })).into_response(),
+        Ok(Err(e)) => err(e),
+        Err(e) => err(e.into()),
+    }
+}
+
+// ---------------------------------------------------------------- ports
+
+#[derive(Serialize)]
+struct PortsListing {
+    /// Key for the proxied hosts' sign-in link (`ports::AUTH_PATH`).
+    key: String,
+    auth_path: &'static str,
+    ports: Vec<ports::Listener>,
+}
+
+async fn list_ports(State(app): State<App>) -> Json<PortsListing> {
+    let ports = tokio::task::spawn_blocking(ports::list).await.unwrap_or_default();
+    Json(PortsListing { key: app.proxy_key.to_string(), auth_path: ports::AUTH_PATH, ports })
 }

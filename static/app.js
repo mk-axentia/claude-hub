@@ -184,7 +184,7 @@ function render() {
     if (s.status === 'waiting') badge = el('span', { class: 'badge waiting' }, s.reason === 'question' ? 'question' : s.reason === 'plan' ? 'plan' : 'needs you');
     else if (s.kind === 'claude' && s.status === 'idle' && unseen.has(s.id)) badge = el('span', { class: 'badge idle' }, 'done');
     const item = el('div', {
-      class: `item${s.id === current ? ' active' : ''}${unseen.has(s.id) ? ' unseen' : ''}`,
+      class: `item${s.id === current && !page ? ' active' : ''}${unseen.has(s.id) ? ' unseen' : ''}`,
       title: `${s.name}\n${s.cwd}${title ? '\n' + title : ''}\nstatus: ${s.status}`,
       onclick: () => select(s.id),
     },
@@ -230,7 +230,10 @@ function render() {
   if (waiting) navigator.setAppBadge?.(waiting).catch(() => {});
   else navigator.clearAppBadge?.().catch(() => {});
   document.title = `${waiting ? `(${waiting}) ` : ''}${current ? (state.sessions.find((s) => s.id === current)?.name + ' · ') : ''}${state.host || 'hub'}`;
-  $('#empty').hidden = !!current;
+  $('#empty').hidden = !!current || !!page;
+  $('#prs-nav').classList.toggle('active', page === 'prs');
+  $('#files-nav').classList.toggle('active', page === 'files');
+  $('#ports-nav').classList.toggle('active', page === 'ports');
 }
 
 setInterval(render, 30000);
@@ -319,6 +322,7 @@ function safeFit(t) {
 
 function select(id) {
   if (!state.sessions.some((s) => s.id === id) && !firstState) return;
+  closePage();
   current = id;
   localStorageSet('current', id);
   history.replaceState(null, '', '#' + encodeURIComponent(id));
@@ -444,19 +448,23 @@ document.addEventListener('visibilitychange', () => {
 const SHORTCUTS = [
   ['Sessions', [
     ['Alt+1 … 9', 'Switch to session 1–9'],
-    ['Alt+↑ / ↓ (or Alt+Shift)', 'Previous / next session'],
-    ['Alt+Shift+J', 'Jump to the session that has waited longest for you'],
-    ['Alt+Shift+A', 'Toggle Auto-next (jump on after you answer)'],
+    ['Alt+↑ / ↓', 'Previous / next session'],
+    ['Alt+J', 'Jump to the session that has waited longest for you'],
+    ['Alt+A', 'Toggle Auto-next (jump on after you answer)'],
     ['Alt+Enter', 'New Claude session right away (current folder)'],
     ['Alt+Backspace', 'Close current session (asks unless Claude is idle)'],
-    ['Alt+Shift+N', 'New Claude session…'],
-    ['Alt+Shift+T', 'New shell'],
+    ['Alt+N', 'New Claude session…'],
+    ['Alt+T', 'New shell'],
     ['Ctrl+`', 'Session shell: open → focus → close'],
     ['Double-click name', 'Rename session'],
   ]],
   ['Panels', [
-    ['Alt+Shift+F', 'Toggle file browser'],
-    ['Esc', 'Close preview (when focused)'],
+    ['Alt+F', 'Toggle the Files page'],
+    ['Alt+P', 'Toggle your open pull requests'],
+    ['Alt+O', 'Toggle the Ports page'],
+    ['Alt+←', 'Close the side panel'],
+    ['Esc', 'Close preview (when focused) or page'],
+    ['Backspace', 'Files page: parent folder'],
     ['F1 / Alt+?', 'This list'],
   ]],
   ['Terminal', [
@@ -514,20 +522,24 @@ function globalShortcut(e) {
     return true;
   }
   if (!e.shiftKey && e.code === 'Enter') { quickClaude(); return true; }
+  // Alt+Left closes the right-side panel; with nothing open the key goes on to the terminal (word left).
+  if (!e.shiftKey && e.code === 'ArrowLeft' && !$('#preview').hidden) { closePreview(); return true; }
   if (!e.shiftKey && e.code === 'Backspace') {
     const s = state.sessions.find((x) => x.id === current);
     if (s) kill(s);
     return true;
   }
-  if (e.shiftKey && e.code === 'KeyN') { openDialog('claude'); return true; }
-  if (e.shiftKey && e.code === 'KeyT') { openDialog('shell'); return true; }
-  if (e.shiftKey && e.code === 'KeyF') { toggleFiles(); return true; }
-  if (e.shiftKey && e.code === 'KeyJ') {
+  if (e.code === 'KeyN') { openDialog('claude'); return true; }
+  if (e.code === 'KeyT') { openDialog('shell'); return true; }
+  if (e.code === 'KeyF') { toggleFiles(); return true; }
+  if (e.code === 'KeyP') { togglePrs(); return true; }
+  if (e.code === 'KeyO') { togglePorts(); return true; }
+  if (e.code === 'KeyJ') {
     const next = nextPending(current);
     if (next) select(next.id); else toast('Nothing waiting for you');
     return true;
   }
-  if (e.shiftKey && e.code === 'KeyA') {
+  if (e.code === 'KeyA') {
     const box = $('#auto-next');
     box.checked = !box.checked;
     box.onchange();
@@ -801,15 +813,14 @@ function restorePanel() {
   if (p?.mode === 'view') {
     if (!h.list.length) pushPreview(h, p.path, p.cwd);
     showPreview();
-  } else if (p?.mode === 'files') showFiles(p.dir || sessionCwd(current));
-  else if (p?.mode === 'list') showShown();
+  } else if (p?.mode === 'list') showShown();
   else hidePanel();
 }
 
 /** `claude-hub open` from session `sid`: show it if that session is on screen, else keep it for later. */
 function openFor(sid, path, dir) {
   if (sid && sid !== current) {
-    if (dir) savePanel({ mode: 'files', dir: path }, sid);
+    if (dir) savePanel({ dir: path }, sid); // the Files page opens there next time
     else { pushPreview(pvh(sid), path); savePanel({ mode: 'view', path, cwd: undefined }, sid); }
     return;
   }
@@ -878,20 +889,26 @@ function showPreview() {
   const { list, index } = pvh();
   const h = list[index];
   if (!h) return;
-  setPanel('view');
+  setPanel();
   savePanel({ mode: 'view', path: h.path, cwd: h.cwd });
   $('#pv-name').textContent = h.path.split('/').pop();
   $('#pv-name').title = h.path;
   $('#pv-pos').textContent = `${index + 1}/${list.length}`;
-  const src = `${h.url}&t=${Date.now()}`;
-  const ext = (h.path.split('.').pop() || '').toLowerCase();
+  $('#pv-tab').href = showFile($('#pv-body'), h.path, h.cwd);
+  fitCurrent();
+  render();
+}
+
+/** Render file `path` into `body`; returns the URL for opening it in a new tab. */
+function showFile(body, path, cwd) {
+  const src = `${fileUrl(path, cwd)}&t=${Date.now()}`;
+  const ext = (path.split('.').pop() || '').toLowerCase();
   const is = (group) => new RegExp(`^(${group})$`).test(ext);
-  const body = $('#pv-body');
   let node;
   let tab = src;
   if (is(IMAGE)) {
-    node = el('img', { src, alt: h.path, onclick: (e) => e.target.classList.toggle('full') });
-    node.onerror = () => body.replaceChildren(el('div', { class: 'msg' }, `Cannot load ${h.path}`));
+    node = el('img', { src, alt: path, onclick: (e) => e.target.classList.toggle('full') });
+    node.onerror = () => body.replaceChildren(el('div', { class: 'msg' }, `Cannot load ${path}`));
   } else if (is(VIDEO)) {
     node = el('video', { src, controls: '' });
   } else if (is(AUDIO)) {
@@ -901,14 +918,12 @@ function showPreview() {
   } else if (/^html?$/.test(ext)) {
     node = el('iframe', { src, sandbox: 'allow-scripts allow-popups' });
   } else {
-    // Markdown, text, code, data: rendered server-side, no scripts.
-    tab = `${fileUrl(h.path, h.cwd, 'view')}&t=${Date.now()}`;
+    // Markdown, text, code, data (and anything else): rendered server-side, no scripts.
+    tab = `${fileUrl(path, cwd, 'view')}&t=${Date.now()}`;
     node = el('iframe', { src: tab, class: 'doc', sandbox: 'allow-same-origin allow-popups allow-popups-to-escape-sandbox' });
   }
-  $('#pv-tab').href = tab;
   body.replaceChildren(node);
-  fitCurrent();
-  render();
+  return tab;
 }
 
 function closePreview() {
@@ -925,19 +940,12 @@ function hidePanel() {
   render();
 }
 
-/** Show the side panel in 'view' (file preview) or 'files' (browser) mode. */
-function setPanel(mode) {
+/** Show the side panel (file preview). */
+function setPanel() {
   const wasHidden = $('#preview').hidden;
   $('#pv-list').classList.remove('on');
   $('#preview').hidden = false;
-  $('#pv-view').hidden = mode !== 'view';
-  $('#fx').hidden = mode !== 'files';
-  for (const b of document.querySelectorAll('.pv-tabs .tab')) b.classList.toggle('on', b.dataset.mode === mode);
   if (wasHidden) fitCurrent();
-}
-
-for (const b of document.querySelectorAll('.pv-tabs .tab')) {
-  b.onclick = () => (b.dataset.mode === 'files' ? showFiles(filesDir()) : pvh().list.length ? showPreview() : showShown());
 }
 
 /** Files Claude showed in session `id` (`claude-hub open`), newest first. */
@@ -994,7 +1002,7 @@ function prLabel(url) {
 
 /** List of files Claude showed in the current session (`claude-hub open`), newest first. */
 function showShown() {
-  setPanel('view');
+  setPanel();
   $('#pv-list').classList.add('on');
   savePanel({ mode: 'list' });
   render();
@@ -1015,25 +1023,27 @@ function showShown() {
 }
 $('#pv-list').onclick = () => ($('#pv-list').classList.contains('on') && pvh().list.length ? showPreview() : showShown());
 
-// ------------------------------------------------------------ file browser
+// ------------------------------------------------------------ Files page
 
 const fx = { path: '', hidden: localStorageGet('fxHidden') === '1' };
 
 function toggleFiles() {
-  if (!$('#preview').hidden && !$('#fx').hidden) closePreview();
-  else showFiles(filesDir());
+  if (page === 'files') closePage(); else showFiles(filesDir());
 }
-$('#files').onclick = () => showFiles(filesDir());
+$('#files-nav').onclick = () => showFiles(filesDir());
+$('#fx-close').onclick = () => closePage();
 
-/** Folder the file browser last showed for the current session, else its working directory. */
+/** Folder the Files page last showed for the current session, else its working directory. */
 function filesDir() {
   return panels[current || '']?.dir || sessionCwd(current);
 }
 
+/** Full-screen Files page listing folder `path`. */
 async function showFiles(path) {
   const id = current || '';
-  setPanel('files');
+  openPage('files');
   const list = $('#fx-list');
+  list.focus();
   let data;
   try {
     const r = await fetch(`/api/ls?${new URLSearchParams({ path })}`);
@@ -1044,9 +1054,9 @@ async function showFiles(path) {
     $('#fx-path').value = path;
     return;
   }
-  if (id !== (current || '')) return; // switched session meanwhile
+  if (id !== (current || '') || page !== 'files') return; // moved on meanwhile
   fx.path = data.path;
-  savePanel({ mode: 'files', dir: data.path });
+  savePanel({ dir: data.path }, id);
   $('#fx-path').value = data.display;
   $('#fx-path').scrollLeft = $('#fx-path').scrollWidth;
   $('#fx-hidden').classList.toggle('on', fx.hidden);
@@ -1055,7 +1065,7 @@ async function showFiles(path) {
   list.replaceChildren(...entries.map((e) => el('div', {
     class: `row-f${e.dir ? ' dir' : ''}`,
     title: join(e.name),
-    onclick: () => (e.dir ? showFiles(join(e.name)) : preview(join(e.name))),
+    onclick: () => (e.dir ? showFiles(join(e.name)) : openFile(join(e.name))),
   },
   el('span', { class: 'ico' }, e.dir ? '▸' : '·'),
   el('span', { class: 'nm' }, e.name + (e.dir ? '/' : '')),
@@ -1064,6 +1074,14 @@ async function showFiles(path) {
   )));
   if (!entries.length) list.append(el('div', { class: 'msg' }, 'Empty folder'));
   list.scrollTop = 0;
+}
+
+/** A file picked on the Files page: back to the session, previewed in its side panel and listed
+ * under it, like `claude-hub open` (the server sends it back as an open event). */
+async function openFile(path) {
+  closePage();
+  if (!current) { preview(path); return; }
+  try { await api('POST', '/api/open', { path, session: current }); } catch (err) { toast(err.message, true); }
 }
 
 function size(n) {
@@ -1076,9 +1094,243 @@ function size(n) {
 $('#fx-up').onclick = () => showFiles(fx.path.replace(/\/[^/]+\/?$/, '') || '/');
 $('#fx-hidden').onclick = () => { fx.hidden = !fx.hidden; localStorageSet('fxHidden', fx.hidden ? '1' : '0'); showFiles(fx.path); };
 $('#fx-path').addEventListener('keydown', (e) => { if (e.key === 'Enter') showFiles($('#fx-path').value.trim() || '~'); });
-$('#fx-list').addEventListener('keydown', (e) => { if (e.key === 'Backspace') $('#fx-up').click(); });
+$('#files').addEventListener('keydown', (e) => {
+  if (e.key === 'Backspace' && e.target !== $('#fx-path')) { e.preventDefault(); $('#fx-up').click(); }
+});
 $('#fx-code').onclick = (e) => { if (e.shiftKey) askSshHost(); else openInCode(fx.path); };
 $('#pv-code').onclick = () => { const { list, index } = pvh(); const h = list[index]; if (h) openInCode(h.path, h.cwd); };
+
+// ------------------------------------------------------------ open pull requests
+
+const prs = { data: null, at: 0, loading: null };
+const PR_STALE_MS = 2 * 60 * 1000;
+let page = null; // 'prs' / 'files' / 'ports' while a full-screen page covers the terminal
+
+function togglePrs() {
+  if (page === 'prs') closePage(); else showPrs();
+}
+$('#prs-nav').onclick = () => showPrs();
+$('#prs-refresh').onclick = () => showPrs(true);
+$('#prs-close').onclick = () => closePage();
+
+/** Full-screen page of the user's open PRs on GitHub and Azure DevOps. */
+function showPrs(refresh) {
+  openPage('prs');
+  $('#prs-list').focus();
+  if (prs.data) drawPrs();
+  else $('#prs-list').replaceChildren(el('div', { class: 'msg' }, 'Loading…'));
+  if (refresh || !prs.data || Date.now() - prs.at > PR_STALE_MS) loadPrs();
+}
+
+/** Cover the terminal with full-screen page `name` ('prs', 'files' or 'ports'). */
+function openPage(name) {
+  if (page === name) return;
+  page = name;
+  document.body.classList.add('page');
+  $('#prs').hidden = name !== 'prs';
+  $('#files').hidden = name !== 'files';
+  $('#ports').hidden = name !== 'ports';
+  if (window.matchMedia('(max-width: 760px)').matches) document.body.classList.add('side-hidden');
+  render();
+}
+
+function closePage() {
+  if (!page) return;
+  page = null;
+  document.body.classList.remove('page');
+  $('#prs').hidden = true;
+  $('#files').hidden = true;
+  $('#ports').hidden = true;
+  fitCurrent();
+  render();
+  terms.get(current)?.term.focus();
+}
+
+async function loadPrs() {
+  $('#prs-refresh').classList.add('spin');
+  prs.loading ||= fetch('/api/prs').then(async (r) => {
+    if (!r.ok) throw new Error(await r.text());
+    prs.data = await r.json();
+    prs.at = Date.now();
+  }).catch((err) => { prs.data ||= { prs: [], errors: [] }; prs.data.errors = [err.message]; })
+    .finally(() => { prs.loading = null; });
+  await prs.loading;
+  $('#prs-refresh').classList.remove('spin');
+  const waiting = prs.data.prs.filter((p) => p.pending).length;
+  $('#prs-count').replaceChildren(
+    el('span', { title: 'Open PRs you authored' }, String(prs.data.prs.filter((p) => p.role === 'author').length)),
+    waiting ? el('span', { class: 'badge waiting', title: 'Reviews waiting for you' }, String(waiting)) : '');
+  if (page === 'prs') drawPrs();
+}
+loadPrs();
+setInterval(() => { if (Date.now() - prs.at > PR_STALE_MS) loadPrs(); }, PR_STALE_MS);
+
+const REVIEW = {
+  approved: ['✓', 'Approved'],
+  changes: ['✗', 'Changes requested / rejected'],
+  waiting: ['⏸', 'Waiting for author'],
+  review: ['○', 'Needs review'],
+};
+const CHECKS = { success: ['●', 'Checks passed'], failure: ['●', 'Checks failed'], pending: ['●', 'Checks running'] };
+
+/** "gh:owner/repo#12" / "ado:repo#4928": the same PR whatever URL form a session saw. */
+function prKey(url) {
+  let m = /github\.com\/([^/]+\/[^/]+)\/pull\/(\d+)/i.exec(url);
+  if (m) return `gh:${m[1]}#${m[2]}`.toLowerCase();
+  m = /_git\/([^/?#]+)\/pullrequest\/(\d+)/i.exec(url);
+  return m ? `ado:${decodeURIComponent(m[1])}#${m[2]}`.toLowerCase() : url;
+}
+
+/** Live Claude sessions that worked on the PR (newest first). */
+function prSessions(url) {
+  const key = prKey(url);
+  return state.sessions.filter((s) => s.kind === 'claude' && s.links?.some((l) => prKey(l.url) === key)).reverse();
+}
+
+async function prClaude(p, btn) {
+  btn.disabled = true;
+  btn.textContent = 'Starting…';
+  try {
+    const { id } = await api('POST', '/api/prs/session', p);
+    await waitFor(id);
+    select(id);
+  } catch (err) {
+    toast(err.message, true);
+    btn.disabled = false;
+    btn.textContent = 'Claude';
+  }
+}
+
+function prRow(p) {
+  const r = REVIEW[p.review];
+  const c = CHECKS[p.checks];
+  const sessions = prSessions(p.url);
+  const mark = p.source === 'github' ? '#' : '!';
+  const claudeBtn = el('button', { class: 'go new', title: 'New Claude session with this PR in its context, in its local checkout' }, 'Claude');
+  claudeBtn.onclick = (e) => { e.preventDefault(); e.stopPropagation(); prClaude(p, claudeBtn); };
+  return el('div', { class: `pr${p.draft ? ' draft' : ''}` },
+    el('span', { class: 'num' }, `${mark}${p.number}`),
+    el('a', { class: 'ti', href: p.url, target: '_blank', rel: 'noopener', title: `${p.title}\n${p.branch} → ${p.target}\n${p.url}` }, p.title),
+    p.role === 'reviewer' ? el('span', { class: 'by' }, p.author) : null,
+    p.pending ? el('span', { class: 'tag you', title: 'Your review is outstanding' }, 'your review') : null,
+    p.draft ? el('span', { class: 'tag' }, 'draft') : null,
+    p.conflicts ? el('span', { class: 'tag bad', title: 'Merge conflicts' }, 'conflict') : null,
+    el('span', { class: `st ck-${p.checks}`, title: c?.[1] || '' }, c?.[0] || ''),
+    el('span', { class: `st rv-${p.review}`, title: r?.[1] || '' }, r?.[0] || ''),
+    el('span', { class: 'meta', title: p.source === 'github' ? 'last updated' : 'opened' }, age(Date.parse(p.at))),
+    ...sessions.slice(0, 2).map((s) => el('button', { class: 'go jump', title: `Go to session ${s.name}`, onclick: () => select(s.id) }, `↪ ${s.name}`)),
+    claudeBtn);
+}
+
+function drawPrs() {
+  const { prs: items, errors } = prs.data;
+  const mine = items.filter((p) => p.role === 'author');
+  const review = items.filter((p) => p.role === 'reviewer').sort((a, b) => b.pending - a.pending);
+  const pending = review.filter((p) => p.pending).length;
+  $('#prs-info').textContent = `${age(prs.at) === 'now' ? 'updated just now' : `updated ${age(prs.at)} ago`}`;
+  const list = $('#prs-list');
+  list.replaceChildren(...errors.map((e) => el('div', { class: 'err' }, e)));
+  const section = (title, group, note) => {
+    list.append(el('h3', {}, title, el('span', { class: 'cnt' }, ` ${group.length}`), note ? el('span', { class: 'note' }, note) : null));
+    if (!group.length) { list.append(el('div', { class: 'msg' }, 'None.')); return; }
+    const byRepo = new Map();
+    for (const p of group) {
+      if (!byRepo.has(p.repo)) byRepo.set(p.repo, []);
+      byRepo.get(p.repo).push(p);
+    }
+    for (const [repo, prsOfRepo] of byRepo) {
+      list.append(el('div', { class: 'repo' }, `${prsOfRepo[0].source === 'github' ? '' : '⧫ '}${repo}`));
+      for (const p of prsOfRepo) list.append(prRow(p));
+    }
+  };
+  section('Mine', mine);
+  section('To review', review, pending ? ` · ${pending} waiting for you` : '');
+}
+
+// ------------------------------------------------------------ ports
+
+// The hub proxies http://<port>.localhost:<hub port> to localhost:<port> on the host; browsers
+// send every *.localhost name to loopback, i.e. into the existing tunnel.
+const ports = { data: null, loading: null };
+
+function togglePorts() {
+  if (page === 'ports') closePage(); else showPorts();
+}
+$('#ports-nav').onclick = () => showPorts();
+$('#ports-refresh').onclick = () => loadPorts();
+$('#ports-close').onclick = () => closePage();
+$('#ports-form').onsubmit = (e) => {
+  e.preventDefault();
+  const port = Number($('#ports-input').value);
+  if (port >= 1 && port <= 65535) openPort(port);
+};
+
+function showPorts() {
+  openPage('ports');
+  $('#ports-input').focus();
+  if (ports.data) drawPorts();
+  else $('#ports-list').replaceChildren(el('div', { class: 'msg' }, 'Loading…'));
+  loadPorts();
+}
+setInterval(() => { if (page === 'ports' && !document.hidden) loadPorts(); }, 5000);
+
+async function loadPorts() {
+  $('#ports-refresh').classList.add('spin');
+  ports.loading ||= fetch('/api/ports').then(async (r) => {
+    if (!r.ok) throw new Error(await r.text());
+    ports.data = await r.json();
+    ports.error = null;
+  }).catch((err) => { ports.error = err.message; })
+    .finally(() => { ports.loading = null; });
+  await ports.loading;
+  $('#ports-refresh').classList.remove('spin');
+  const mine = ports.data?.ports.filter((p) => p.session).length;
+  $('#ports-count').textContent = mine ? String(mine) : '';
+  $('#ports-count').title = 'Ports opened from hub sessions';
+  if (page === 'ports') drawPorts();
+}
+
+/** http://4200.localhost:1820 / http://4200.claude.localhost: the port in front of the hub's own name. */
+function portOrigin(port) {
+  const name = location.hostname.endsWith('localhost') ? location.hostname : 'localhost';
+  return `http://${port}.${name}${location.port ? `:${location.port}` : ''}`;
+}
+
+function portUrl(port) {
+  if (!ports.data) return `${portOrigin(port)}/`;
+  return `${portOrigin(port)}${ports.data.auth_path}?k=${ports.data.key}&to=%2F`;
+}
+
+async function openPort(port) {
+  if (!ports.data) await loadPorts();
+  window.open(portUrl(port), '_blank', 'noopener');
+}
+
+function portRow(p) {
+  const s = p.session && state.sessions.find((x) => x.id === p.session);
+  return el('div', { class: 'port' },
+    el('span', { class: 'num' }, `:${p.port}`),
+    el('span', { class: 'proc', title: p.pid ? `pid ${p.pid}` : 'another user\'s process' }, p.process || '—'),
+    el('span', { class: 'cmd', title: p.cmd }, p.cmd),
+    s ? el('button', { class: 'go jump', title: `Go to session ${s.name}`, onclick: () => select(s.id) }, `↪ ${s.name}`) : null,
+    el('a', { class: 'go open', href: portUrl(p.port), target: '_blank', rel: 'noopener', title: `Open ${portOrigin(p.port)} in a new tab` }, 'Open ↗'));
+}
+
+function drawPorts() {
+  const list = $('#ports-list');
+  list.replaceChildren(ports.error ? el('div', { class: 'err' }, ports.error) : '');
+  if (!ports.data) return;
+  const own = ports.data.ports.filter((p) => p.session);
+  const other = ports.data.ports.filter((p) => !p.session);
+  const section = (title, group) => {
+    list.append(el('h3', {}, title, el('span', { class: 'cnt' }, ` ${group.length}`)));
+    if (!group.length) list.append(el('div', { class: 'msg' }, 'None.'));
+    for (const p of group) list.append(portRow(p));
+  };
+  section('From hub sessions', own);
+  section('Other listeners', other);
+}
+loadPorts();
 
 // ------------------------------------------------------------ VS Code (Remote-SSH)
 
@@ -1120,6 +1372,10 @@ $('#pv-close').onclick = closePreview;
 $('#pv-prev').onclick = () => { const h = pvh(); if (h.index > 0) { h.index--; showPreview(); } };
 $('#pv-next').onclick = () => { const h = pvh(); if (h.index < h.list.length - 1) { h.index++; showPreview(); } };
 document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && page && !document.querySelector('dialog[open]')) {
+    closePage();
+    return;
+  }
   if (e.key === 'Escape' && !$('#preview').hidden && !$('#dlg').open && document.activeElement?.closest('#preview')) closePreview();
 });
 

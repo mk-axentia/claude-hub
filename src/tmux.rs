@@ -185,6 +185,20 @@ pub fn list() -> Vec<Live> {
     sessions
 }
 
+/// (session id, pid of the pane's shell) for every pane.
+pub fn pane_pids() -> Vec<(String, u32)> {
+    run(&["list-panes", "-a", "-F", "#{session_name} #{pane_pid}"])
+        .map(|out| {
+            out.lines()
+                .filter_map(|l| {
+                    let (s, p) = l.rsplit_once(' ')?;
+                    Some((s.to_string(), p.parse().ok()?))
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 pub fn set_option(id: &str, key: &str, value: &str) -> anyhow::Result<()> {
     run(&["set-option", "-t", &format!("={id}:"), key, value])?;
     Ok(())
@@ -208,7 +222,7 @@ const HUB_PROMPT: &str = "This session runs inside claude-hub: the user views it
 (often installed as an app), connected over SSH from another machine, so they cannot see files on \
 this host directly. To show the user a file, run `claude-hub open <path>`: it renders in their \
 preview panel - images, PDF, HTML, Markdown (rendered), text/code/logs, JSON, CSV/TSV, audio and \
-video. `claude-hub open <dir>` shows a directory in the file browser. When the user asks to open a \
+video. `claude-hub open <dir>` shows a directory on the Files page. When the user asks to open a \
 repo or folder in VS Code, run `claude-hub code <dir>`: it opens VS Code on their computer via \
 Remote-SSH. Whenever you give the user text to paste somewhere (a command, config, message), \
 also pipe it to `claude-hub copy` (or `claude-hub copy <file>`): it pops up with a Copy button, \
@@ -216,7 +230,8 @@ since copying from the terminal is awkward. Files the user pastes or drops arriv
 
 pub enum Launch {
     Shell,
-    Claude { resume: Option<String>, cont: bool },
+    /// `prompt` is appended to the hub's system prompt.
+    Claude { resume: Option<String>, cont: bool, prompt: String },
 }
 
 /// Fish single-quoted string.
@@ -237,11 +252,11 @@ pub fn new_session(launch: Launch, name: &str, cwd: &str) -> anyhow::Result<Stri
         .collect();
     let (kind, program) = match launch {
         Launch::Shell => ("shell", vec!["fish".to_string(), "-l".into()]),
-        Launch::Claude { resume, cont } => {
+        Launch::Claude { resume, cont, prompt } => {
             let mut script = format!(
                 "exec claude --settings {} --append-system-prompt {}",
                 fish_quote(&paths::hooks_settings().to_string_lossy()),
-                fish_quote(HUB_PROMPT),
+                fish_quote(&format!("{HUB_PROMPT}{prompt}")),
             );
             if let Some(sid) = resume.filter(|s| !s.is_empty()) {
                 script += &format!(" --resume {}", fish_quote(&sid));

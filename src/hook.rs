@@ -125,7 +125,7 @@ pub fn parse_links(raw: &str) -> Vec<(String, String)> {
 }
 
 /// Add `urls` (newest last) to the session's links; `title` labels them unless empty.
-fn attach(id: &str, urls: Vec<String>, title: &str) -> anyhow::Result<()> {
+pub fn attach(id: &str, urls: Vec<String>, title: &str) -> anyhow::Result<()> {
     if urls.is_empty() {
         return Ok(());
     }

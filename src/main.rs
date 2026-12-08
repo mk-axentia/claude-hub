@@ -1,6 +1,8 @@
 mod history;
 mod hook;
 mod paths;
+mod ports;
+mod prs;
 mod tmux;
 mod view;
 mod web;
@@ -9,12 +11,13 @@ const USAGE: &str = "claude-hub — persistent Claude Code / shell sessions in t
 
 usage:
   claude-hub serve            run the server (systemd user service)
-  claude-hub url              print the sign-in link (open once on the laptop)
+  claude-hub url [base]       print the sign-in link (open once on the laptop); base defaults
+                              to $CLAUDE_HUB_URL, else http://claude.localhost
   claude-hub ls               list sessions
   claude-hub attach <name|id> attach to a session in this terminal (detach: close the terminal)
   claude-hub new [claude|shell] [dir]   start a session (default: claude in current dir)
   claude-hub open <file|dir>  show a file in the browser preview (images, PDF, HTML, Markdown,
-                              text, JSON, CSV, audio, video) or a directory in the file browser
+                              text, JSON, CSV, audio, video) or a directory on the Files page
   claude-hub code [dir]       open a folder/file in VS Code on the browser's machine (Remote-SSH)
   claude-hub copy [file]      show text (file, or stdin) in a popup with a Copy button
   claude-hub hook <event>     internal: called by Claude Code hooks";
@@ -27,7 +30,7 @@ fn main() -> anyhow::Result<()> {
             // Sessions must not inherit the environment of a Claude Code process
             // that happened to start the server.
             for (k, _) in std::env::vars() {
-                if k.starts_with("CLAUDE") && k != "CLAUDE_HUB_PORT" && k != "CLAUDE_HUB_STATIC" {
+                if k.starts_with("CLAUDE") && !k.starts_with("CLAUDE_HUB_") {
                     // SAFETY: single-threaded at this point, before the runtime starts.
                     unsafe { std::env::remove_var(k) };
                 }
@@ -36,7 +39,19 @@ fn main() -> anyhow::Result<()> {
         }
         Some("hook") => hook::run(arg(1).unwrap_or("")),
         Some("url") => {
-            println!("http://localhost:{}/?token={}", paths::port(), paths::token()?);
+            // How the laptop reaches the hub: argument, else CLAUDE_HUB_URL, else
+            // http://claude.localhost (hub-tunnel.ps1 forwards laptop port 80 to it).
+            let token = paths::token()?;
+            let direct = format!("http://localhost:{}", paths::port());
+            let base = arg(1)
+                .map(String::from)
+                .or_else(|| std::env::var("CLAUDE_HUB_URL").ok())
+                .unwrap_or_else(|| if paths::port() == 1820 { "http://claude.localhost".into() } else { direct.clone() });
+            let base = base.trim_end_matches('/');
+            println!("{base}/?token={token}");
+            if base != direct {
+                eprintln!("(without the port-80 forward: {direct}/?token={token})");
+            }
             Ok(())
         }
         Some("open") => match arg(1) {
@@ -58,7 +73,7 @@ fn main() -> anyhow::Result<()> {
         Some("new") => {
             let launch = match arg(1).unwrap_or("claude") {
                 "shell" => tmux::Launch::Shell,
-                _ => tmux::Launch::Claude { resume: None, cont: false },
+                _ => tmux::Launch::Claude { resume: None, cont: false, prompt: String::new() },
             };
             let cwd = match arg(2) {
                 Some(d) => d.to_string(),

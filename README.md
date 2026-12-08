@@ -35,9 +35,9 @@ closing the browser does not affect the sessions; reopen the page and they are t
 - `+ Claude` / `+ Shell`: pick directory, optional name, and for Claude a new,
   continued or older conversation to resume.
 - Keys (F1 or the sidebar button shows them all): Alt+1‥9 switch, Alt+↑/↓ previous/next,
-  Alt+Enter new Claude right away (current folder), Alt+Shift+N new Claude (dialog), Alt+Backspace close session,
-  Alt+Shift+T new shell, Alt+Shift+F files, Alt+Shift+J next session waiting for you,
-  Alt+Shift+A toggle Auto-next, Ctrl+` session shell, Shift+Enter newline in Claude, Ctrl+V paste,
+  Alt+Enter new Claude right away (current folder), Alt+N new Claude (dialog), Alt+Backspace close session,
+  Alt+T new shell, Alt+F files, Alt+J next session waiting for you,
+  Alt+A toggle Auto-next, Ctrl+` session shell, Shift+Enter newline in Claude, Ctrl+V paste,
   Ctrl+C copies when text is selected, Ctrl+= / Ctrl+- font size. Double-click a name
   to rename it. Mouse wheel scrolls back (tmux); drag selects and copies to the
   laptop clipboard; Shift+drag uses the browser's own selection.
@@ -63,21 +63,50 @@ closing the browser does not affect the sessions; reopen the page and they are t
   session (Artifact tool `publish`, Claude Docs `batch`/`update`), labelled with the
   page's `<title>`. Stored on the session as `@hub_links` (tab-separated `<url> <title>`,
   last 30). Listings and searches are ignored. Other sessions show a 📎/🔀/✦ count.
-- Files tab: browse folders (starts at the current session's directory), click to
-  preview. **VS Code** opens a folder/file on the laptop via Remote-SSH
+- Files page (sidebar item above Pull requests, Alt+F): full-screen folder browser like
+  the PR page, starts at the current session's directory; clicking a file goes back to
+  the session and previews it in its side panel. **VS Code** opens a folder/file on the laptop via Remote-SSH
   (`vscode://vscode-remote/ssh-remote+<host>/path`; host defaults to this machine's
   hostname, Shift+click the button to change it). `claude-hub code [dir]` asks the
   browser to do the same (asks with a button if the browser blocks the launch). Paste or drop a file (e.g. a
   screenshot) into the page to upload it to `~/.cache/claude-hub/uploads/` and
   insert its path. Claude Code then attaches it like a dropped image.
+- Pull requests (bottom of the sidebar, Alt+P): full-screen page of open PRs you
+  authored (**Mine**) and review (**To review**: GitHub review requested from / reviewed by
+  you, Azure DevOps you as reviewer; "your review" = still outstanding, counted in orange
+  in the sidebar). Grouped by repo with draft/conflict tags, checks (GitHub) and review
+  state. **Claude** starts a session about that PR: in its local checkout under `~` (or
+  one level down), preferring a clone/worktree on the PR branch, with the PR (URL,
+  branch, your role, which CLI to use) appended to the system prompt and added to the
+  session's links. **↪ name** jumps to a live session that already has the PR in its
+  links. GitHub comes from `gh`, Azure DevOps from `az repos pr list --creator/--reviewer
+  <az account>` per organisation in `CLAUDE_HUB_ADO_ORGS` (comma-separated names or URLs;
+  default: the `az devops configure` organisation). A source that fails (e.g. expired
+  PAT) shows its error above the list. Refreshed every 2 min; ⟳ refreshes now.
+- **Ports** (Alt+O, sidebar bottom): the host's TCP listeners on loopback/all
+  interfaces (`ss -ltnp`), those started from a hub session first (by process tree,
+  or the inherited `HUB_ID` for detached background servers) with **↪ name** to the
+  session. **Open ↗** (or type a port) opens `http://<port>.<hub name>/` (e.g.
+  `http://4200.claude.localhost/`, `http://4200.localhost:1820/`), which the
+  hub proxies to `localhost:<port>`: browsers send every `*.localhost` name to
+  loopback, i.e. into the existing tunnel, so no extra SSH forward is needed. HTTP and
+  websockets (dev-server HMR); HTTPS servers (`ng serve --ssl`) are detected and
+  spoken to with unverified TLS. The upstream sees `Host: localhost:<port>`, redirects
+  to it are rewritten back. Plain TCP (databases, MQTT) is not proxied.
 
 ## Laptop setup
 
 1. Start the tunnel and keep it running (it reconnects by itself):
-   - Windows: `deploy/hub-tunnel.ps1` (see the autostart note in the file)
-   - Linux/WSL/macOS: `deploy/hub-tunnel.sh`
-2. Once: on kallerx run `claude-hub url` and open the printed link on the laptop.
-   That sets a login cookie; afterwards just open `http://localhost:1820`.
+   - Windows: `deploy/hub-tunnel.ps1` (see the autostart note in the file). Also
+     forwards laptop port 80 when it is free, for `http://claude.localhost`.
+   - Linux/WSL/macOS: `deploy/hub-tunnel.sh [host] [port] [extra local port]`
+2. Once per address: on kallerx run `claude-hub url` and open the printed link on the
+   laptop. It defaults to `http://claude.localhost` (override with an argument or
+   `CLAUDE_HUB_URL`); the `localhost:1820` link is printed below it as a fallback. That sets a
+   login cookie; afterwards just open `http://claude.localhost` or
+   `http://localhost:1820`. Any `*.localhost` name works without a hosts file entry
+   (browsers resolve them to loopback) and stays a secure context, so notifications,
+   PWA and clipboard keep working; each name is its own origin (own login, settings).
    The token is in `~/.config/claude-hub/token` (delete it and restart the
    service to rotate).
 
@@ -87,7 +116,7 @@ closing the browser does not affect the sessions; reopen the page and they are t
 claude-hub ls                   list sessions
 claude-hub attach <name|id>     attach in a terminal (e.g. over plain ssh)
 claude-hub new [claude|shell] [dir]
-claude-hub open <file|dir>      show a file in the preview / a folder in the file browser
+claude-hub open <file|dir>      show a file in the preview / a folder on the Files page
 claude-hub code [dir]           open in VS Code on the laptop (Remote-SSH)
 claude-hub copy [file]          pop up text (file or stdin) with a Copy button
 ```
@@ -99,7 +128,11 @@ rejects non-localhost `Host` headers (DNS rebinding) and cross-origin requests, 
 serves previewed files with `Content-Security-Policy: sandbox` so an HTML/SVG file
 cannot call the API (PDFs excepted: Chrome's viewer refuses to run sandboxed).
 Rendered previews (`/api/view`) allow no scripts at all. The web manifest, service
-worker and icons are served without login; they contain nothing private. Do not expose port 1820 on the LAN.
+worker and icons are served without login; they contain nothing private. The hub accepts `localhost` and `*.localhost` host names only. Opened
+ports (`<port>.<name>.localhost`) need their own cookie, set from the link on the Ports page
+(key in `~/.config/claude-hub/proxy-key`, never the access token; the cookie is
+stripped before forwarding), and accept requests only from the hub's or other opened
+ports' origins. Do not expose port 1820 on the LAN.
 
 ## Development
 

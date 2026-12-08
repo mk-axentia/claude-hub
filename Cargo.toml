@@ -8,12 +8,16 @@ description = "Browser hub for long-lived Claude Code and shell sessions on a re
 anyhow = "1"
 axum = { version = "0.8", features = ["ws"] }
 futures-util = "0.3"
+hyper = { version = "1", features = ["client", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
 portable-pty = "0.9"
 pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
 rand = "0.9"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 tokio = { version = "1", features = ["full"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
 
 [profile.release]
 strip = true

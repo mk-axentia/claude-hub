@@ -60,9 +60,18 @@ pub fn expand(path: &str) -> PathBuf {
 
 /// Read the access token, creating it (mode 0600) on first use.
 pub fn token() -> anyhow::Result<String> {
+    secret(&token_file())
+}
+
+/// Key for ports opened through the hub (`<port>.localhost`), separate from the access
+/// token so the proxied apps never see the latter.
+pub fn proxy_key() -> anyhow::Result<String> {
+    secret(&config_dir().join("proxy-key"))
+}
+
+fn secret(path: &std::path::Path) -> anyhow::Result<String> {
     use std::os::unix::fs::OpenOptionsExt;
-    let path = token_file();
-    if let Ok(t) = std::fs::read_to_string(&path) {
+    if let Ok(t) = std::fs::read_to_string(path) {
         let t = t.trim().to_string();
         if t.len() >= 32 {
             return Ok(t);
@@ -75,7 +84,7 @@ pub fn token() -> anyhow::Result<String> {
         .create(true)
         .truncate(true)
         .mode(0o600)
-        .open(&path)?;
+        .open(path)?;
     std::io::Write::write_all(&mut f, t.as_bytes())?;
     Ok(t)
 }
