@@ -39,11 +39,38 @@ pub fn display(path: &std::path::Path) -> String {
 /// Rust only runs when named with their extension.
 pub fn command(program: &str) -> std::process::Command {
     #[cfg(windows)]
+    if program == "az" {
+        if let Some(python) = az_python() {
+            // What az.cmd runs, plus UTF-8 output: otherwise az writes in the ANSI code page and
+            // drops every non-ASCII character as soon as one of them is not in it. az.cmd runs
+            // Python with -I, which ignores PYTHONIOENCODING/PYTHONUTF8, but -X utf8 still works.
+            let mut cmd = std::process::Command::new(python);
+            cmd.args(["-X", "utf8", "-IBm", "azure.cli"]);
+            cmd.env("AZ_INSTALLER", "MSI");
+            return cmd;
+        }
+    }
+    #[cfg(windows)]
     let program = match program {
         "az" | "code" => format!("{program}.cmd"),
         p => p.to_string(),
     };
     std::process::Command::new(program)
+}
+
+/// The Python that az.cmd on PATH runs (`<install>\python.exe` next to its `wbin` folder).
+#[cfg(windows)]
+fn az_python() -> Option<PathBuf> {
+    static PYTHON: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+    PYTHON
+        .get_or_init(|| {
+            let path = std::env::var_os("PATH")?;
+            std::env::split_paths(&path)
+                .find(|d| d.join("az.cmd").is_file())
+                .and_then(|d| Some(d.parent()?.join("python.exe")))
+                .filter(|p| p.is_file())
+        })
+        .clone()
 }
 
 /// Whether the browser runs on this machine (`CLAUDE_HUB_ACCESS=local`) rather than on another
