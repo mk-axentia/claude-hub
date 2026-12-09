@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, interactive-widget=resizes-content">
 <title>claude-hub</title>
 <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
 <link rel="manifest" href="/manifest.webmanifest">
@@ -53,6 +53,21 @@
 <main>
   <button id="show-side" class="icon only-narrow" title="Sessions">☰</button>
   <div id="terms"><div id="drawer-grip" hidden title="Drag to resize the shell"></div></div>
+  <form id="compose" hidden>
+    <div id="cb-keys">
+      <button type="button" data-key="esc">Esc</button>
+      <button type="button" data-key="tab">Tab</button>
+      <button type="button" data-key="stab">⇧Tab</button>
+      <button type="button" data-key="up">↑</button>
+      <button type="button" data-key="down">↓</button>
+      <button type="button" data-key="enter">⏎</button>
+      <button type="button" data-key="ctrlc">^C</button>
+    </div>
+    <div id="cb-row">
+      <textarea id="cb-text" rows="1" enterkeyhint="send" placeholder="Message (empty = Enter)"></textarea>
+      <button id="cb-send" type="submit">Send</button>
+    </div>
+  </form>
   <div id="empty">
     <p>No session open.</p>
     <p><button data-new="claude">+ Claude</button> <button data-new="shell">+ Shell</button></p>
@@ -66,7 +81,18 @@
       <button id="fx-code" title="Open this folder in VS Code (Shift+click: set SSH host)">VS Code</button>
       <button id="fx-close" class="icon" title="Back to the session (Esc)">×</button>
     </header>
-    <div id="fx-list" tabindex="-1"></div>
+    <div id="fx-split">
+      <div id="fx-list" tabindex="-1"></div>
+      <div id="fx-pv">
+        <header>
+          <span id="fx-name"></span>
+          <button id="fx-show" title="Show in the session's side panel and list it under the session">Show in session</button>
+          <button id="fx-pv-code" class="icon" title="Open in VS Code">⧉</button>
+          <a id="fx-tab" target="_blank" rel="noopener" title="Open in new tab">↗</a>
+        </header>
+        <div id="fx-body" class="pv-body"></div>
+      </div>
+    </div>
   </div>
   <div id="prs" class="fullpage" hidden>
     <header>
@@ -81,7 +107,7 @@
     <header>
       <h2>Ports</h2>
       <span id="ports-info">Opens as http://&lt;port&gt;.&lt;hub name&gt; through the hub tunnel</span>
-      <form id="ports-form"><input id="ports-input" type="number" min="1" max="65535" placeholder="port" aria-label="Port to open"><button class="primary">Open</button></form>
+      <form id="ports-form"><input id="ports-input" type="number" min="1" max="65535" placeholder="port" aria-label="Port to open"><button class="primary">Open</button><button id="ports-fwd" type="button" title="Forward this port to the laptop's own localhost:&lt;port&gt; (via the hub-tunnel script)">Forward to laptop</button></form>
       <button id="ports-refresh" class="icon" title="Refresh">⟳</button>
       <button id="ports-close" class="icon" title="Back to the session (Esc)">×</button>
     </header>

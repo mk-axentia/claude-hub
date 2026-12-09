@@ -6,6 +6,8 @@ const enc = new TextEncoder();
 let state = { host: '', sessions: [], ended: [] };
 let current = (location.hash !== '#new' && decodeURIComponent(location.hash.slice(1))) || localStorageGet('current');
 let firstState = true;
+const TOUCH = window.matchMedia('(pointer: coarse)').matches; // phone/tablet: compose bar
+let lastFocused = null; // terminal the user last tapped
 const terms = new Map(); // id -> { id, term, fit, el, ws, retry, timer }
 const lastStatus = new Map();
 const unseen = new Set();
@@ -274,6 +276,8 @@ function makeTerm(id) {
     if (t.ws && t.ws.readyState === 1) t.ws.send(JSON.stringify({ cols, rows }));
   });
   term.attachCustomKeyEventHandler((e) => keyHandler(e, t));
+  term.textarea.addEventListener('focus', () => { lastFocused = t; });
+  if (TOUCH) term.textarea.readOnly = true; // keyboard only via the compose bar
   term.registerLinkProvider(fileLinks(t));
   terms.set(id, t);
   return t;
@@ -467,7 +471,7 @@ const SHORTCUTS = [
     ['Alt+O', 'Toggle the Ports page'],
     ['Alt+←', 'Close the side panel'],
     ['Esc', 'Close preview (when focused) or page'],
-    ['Backspace', 'Files page: parent folder'],
+    ['↑ ↓ Enter Backspace', 'Files page: move (previews on the right), open folder, parent folder (also ← →, Home/End, PgUp/PgDn)'],
     ['F1 / Alt+?', 'This list'],
   ]],
   ['Terminal', [
@@ -1028,7 +1032,7 @@ $('#pv-list').onclick = () => ($('#pv-list').classList.contains('on') && pvh().l
 
 // ------------------------------------------------------------ Files page
 
-const fx = { path: '', hidden: localStorageGet('fxHidden') === '1' };
+const fx = { path: '', sel: 0, hidden: localStorageGet('fxHidden') === '1' };
 
 function toggleFiles() {
   if (page === 'files') closePage(); else showFiles(filesDir());
@@ -1058,6 +1062,7 @@ async function showFiles(path) {
     return;
   }
   if (id !== (current || '') || page !== 'files') return; // moved on meanwhile
+  const from = fx.path.startsWith(data.path) ? fx.path.slice(data.path.replace(/\/$/, '').length + 1).split('/')[0] : '';
   fx.path = data.path;
   savePanel({ dir: data.path }, id);
   $('#fx-path').value = data.display;
@@ -1065,10 +1070,10 @@ async function showFiles(path) {
   $('#fx-hidden').classList.toggle('on', fx.hidden);
   const entries = data.entries.filter((e) => fx.hidden || !e.name.startsWith('.'));
   const join = (name) => `${data.path.replace(/\/$/, '')}/${name}`;
-  list.replaceChildren(...entries.map((e) => el('div', {
+  list.replaceChildren(...entries.map((e, i) => el('div', {
     class: `row-f${e.dir ? ' dir' : ''}`,
     title: join(e.name),
-    onclick: () => (e.dir ? showFiles(join(e.name)) : openFile(join(e.name))),
+    onclick: () => { fxSelect(i, true); if (e.dir) showFiles(join(e.name)); },
   },
   el('span', { class: 'ico' }, e.dir ? '▸' : '·'),
   el('span', { class: 'nm' }, e.name + (e.dir ? '/' : '')),
@@ -1077,9 +1082,49 @@ async function showFiles(path) {
   )));
   if (!entries.length) list.append(el('div', { class: 'msg' }, 'Empty folder'));
   list.scrollTop = 0;
+  fx.entries = entries.map((e) => ({ ...e, path: join(e.name) }));
+  fxSelect(Math.max(0, entries.findIndex((e) => e.name === from)), true); // back up: land on the folder we came from
 }
 
-/** A file picked on the Files page: back to the session, previewed in its side panel and listed
+/** Select row `i` on the Files page and preview it on the right (debounced while scrolling with keys). */
+function fxSelect(i, now) {
+  const rows = $('#fx-list').querySelectorAll('.row-f');
+  if (!rows.length) { fxPreview(null); return; }
+  fx.sel = Math.max(0, Math.min(rows.length - 1, i));
+  rows.forEach((r, j) => r.classList.toggle('sel', j === fx.sel));
+  rows[fx.sel].scrollIntoView({ block: 'nearest' });
+  clearTimeout(fx.timer);
+  const e = fx.entries?.[fx.sel];
+  if (now) fxPreview(e); else fx.timer = setTimeout(() => fxPreview(e), 150);
+}
+
+/** Preview entry `e` (a file) in the Files page's right pane. */
+function fxPreview(e) {
+  if (e && fx.shownPath === e.path) return;
+  fx.shownPath = e?.path;
+  const pane = $('#fx-pv');
+  const file = e && !e.dir;
+  pane.toggleAttribute('data-empty', !file);
+  $('#fx-name').textContent = e ? e.name + (e.dir ? '/' : '') : '';
+  $('#fx-name').title = e?.path || '';
+  if (file) $('#fx-tab').href = showFile($('#fx-body'), e.path);
+  else $('#fx-body').replaceChildren(el('div', { class: 'msg' }, e ? 'Folder · Enter to open' : 'Nothing selected'));
+}
+
+function fxKey(e) {
+  const rows = $('#fx-list').querySelectorAll('.row-f');
+  const pageRows = Math.max(1, Math.floor($('#fx-list').clientHeight / (rows[0]?.offsetHeight || 24)) - 1);
+  const move = { ArrowDown: 1, ArrowUp: -1, PageDown: pageRows, PageUp: -pageRows }[e.key];
+  if (move) fxSelect(fx.sel + move);
+  else if (e.key === 'Home') fxSelect(0);
+  else if (e.key === 'End') fxSelect(rows.length - 1);
+  else if (e.key === 'Enter' || e.key === 'ArrowRight') { if (fx.entries?.[fx.sel]?.dir) rows[fx.sel].click(); }
+  else if (e.key === 'Backspace' || e.key === 'ArrowLeft') $('#fx-up').click();
+  else return false;
+  return true;
+}
+
+/** "Show in session" on the Files page: back to the session, previewed in its side panel and listed
  * under it, like `claude-hub open` (the server sends it back as an open event). */
 async function openFile(path) {
   closePage();
@@ -1097,9 +1142,13 @@ function size(n) {
 $('#fx-up').onclick = () => showFiles(fx.path.replace(/\/[^/]+\/?$/, '') || '/');
 $('#fx-hidden').onclick = () => { fx.hidden = !fx.hidden; localStorageSet('fxHidden', fx.hidden ? '1' : '0'); showFiles(fx.path); };
 $('#fx-path').addEventListener('keydown', (e) => { if (e.key === 'Enter') showFiles($('#fx-path').value.trim() || '~'); });
-$('#files').addEventListener('keydown', (e) => {
-  if (e.key === 'Backspace' && e.target !== $('#fx-path')) { e.preventDefault(); $('#fx-up').click(); }
+// Keys work anywhere on the page except while typing a path (or with a dialog open).
+document.addEventListener('keydown', (e) => {
+  if (page !== 'files' || e.altKey || e.ctrlKey || e.metaKey || e.target === $('#fx-path') || document.querySelector('dialog[open]')) return;
+  if (fxKey(e)) e.preventDefault();
 });
+$('#fx-show').onclick = () => { if (fx.shownPath) openFile(fx.shownPath); };
+$('#fx-pv-code').onclick = () => { if (fx.shownPath) openInCode(fx.shownPath); };
 $('#fx-code').onclick = (e) => { if (e.shiftKey) askSshHost(); else openInCode(fx.path); };
 $('#pv-code').onclick = () => { const { list, index } = pvh(); const h = list[index]; if (h) openInCode(h.path, h.cwd); };
 
@@ -1267,6 +1316,20 @@ $('#ports-form').onsubmit = (e) => {
   const port = Number($('#ports-input').value);
   if (port >= 1 && port <= 65535) openPort(port);
 };
+$('#ports-fwd').onclick = () => {
+  const port = Number($('#ports-input').value);
+  if (port >= 1 && port <= 65535) setForward(port, true);
+  else $('#ports-input').focus();
+};
+
+/** Ask the laptop's tunnel script to forward (or stop forwarding) `port` as its own localhost:<port>. */
+async function setForward(port, on) {
+  try {
+    if (on) await api('POST', '/api/forwards', { port });
+    else await api('DELETE', `/api/forwards/${port}`);
+  } catch (err) { toast(`Forward failed: ${err.message}`, true); }
+  loadPorts();
+}
 
 function showPorts() {
   openPage('ports');
@@ -1311,12 +1374,42 @@ async function openPort(port) {
 
 function portRow(p) {
   const s = p.session && state.sessions.find((x) => x.id === p.session);
+  const fwd = ports.data.forwards.some((f) => f.port === p.port);
   return el('div', { class: 'port' },
     el('span', { class: 'num' }, `:${p.port}`),
     el('span', { class: 'proc', title: p.pid ? `pid ${p.pid}` : 'another user\'s process' }, p.process || '—'),
     el('span', { class: 'cmd', title: p.cmd }, p.cmd),
     s ? el('button', { class: 'go jump', title: `Go to session ${s.name}`, onclick: () => select(s.id) }, `↪ ${s.name}`) : null,
+    el('button', {
+      class: `go fwd${fwd ? ' on' : ''}`,
+      title: fwd ? 'Forwarded to the laptop (see the top of the page)' : `Forward to the laptop as its own localhost:${p.port} (for logins that only allow that origin)`,
+      onclick: () => setForward(p.port, !fwd),
+    }, fwd ? '⇄ Forwarded' : '⇄ Laptop'),
     el('a', { class: 'go open', href: portUrl(p.port), target: '_blank', rel: 'noopener', title: `Open ${portOrigin(p.port)} in a new tab` }, 'Open ↗'));
+}
+
+const FWD_STATE = {
+  active: 'Active', starting: 'Starting…', pending: 'Pending…', busy: 'Port busy', failed: 'Failed', offline: 'Laptop offline',
+};
+
+/** A port forwarded to the laptop: status from its tunnel script, link to the laptop's own localhost. */
+function forwardRow(f) {
+  const listener = ports.data.ports.find((p) => p.port === f.port);
+  const url = `${f.tls ? 'https' : 'http'}://localhost:${f.port}/`;
+  const detail = f.detail || {
+    active: `Forwarded: localhost:${f.port} on the laptop reaches localhost:${f.port} here`,
+    busy: `Something else listens on localhost:${f.port} on the laptop`,
+    pending: 'Waiting for the laptop\'s tunnel script to pick it up',
+  }[f.state] || '';
+  return el('div', { class: 'port' },
+    el('span', { class: 'num' }, `:${f.port}`),
+    el('span', { class: `fstate ${f.state}`, title: detail }, FWD_STATE[f.state] || f.state),
+    el('span', { class: 'cmd', title: detail }, [listener ? listener.process : 'nothing listens here yet', detail].filter(Boolean).join(' · ')),
+    el('a', {
+      class: `go open${f.state === 'active' ? '' : ' off'}`, href: url, target: '_blank', rel: 'noopener',
+      title: `Open ${url} on the laptop`,
+    }, `${url.replace(/\/$/, '')} ↗`),
+    el('button', { class: 'go stop', title: 'Stop forwarding', onclick: () => setForward(f.port, false) }, '×'));
 }
 
 function drawPorts() {
@@ -1330,6 +1423,10 @@ function drawPorts() {
     if (!group.length) list.append(el('div', { class: 'msg' }, 'None.'));
     for (const p of group) list.append(portRow(p));
   };
+  if (ports.data.forwards.length) {
+    list.append(el('h3', {}, 'Forwarded to laptop', el('span', { class: 'cnt' }, ` ${ports.data.forwards.length}`)));
+    for (const f of ports.data.forwards) list.append(forwardRow(f));
+  }
   section('From hub sessions', own);
   section('Other listeners', other);
 }
@@ -1476,3 +1573,36 @@ window.addEventListener('hashchange', () => {
   if (id === 'new') openDialog('claude');
   else if (id && id !== current) select(id);
 });
+
+// ------------------------------------------------------------ compose bar (touch devices)
+
+// Target: the last tapped terminal (main or its shell drawer) if it is on screen, else the session.
+function composeTarget() {
+  if (lastFocused && lastFocused.el.classList.contains('shown') && terms.get(lastFocused.id) === lastFocused) return lastFocused;
+  return terms.get(current);
+}
+if (TOUCH) {
+  document.body.classList.add('touch');
+  const form = $('#compose'), text = $('#cb-text');
+  form.hidden = false;
+  new ResizeObserver(() => document.body.style.setProperty('--cb-h', form.offsetHeight + 'px')).observe(form);
+  const KEYS = { esc: '\x1b', tab: '\t', stab: '\x1b[Z', up: '\x1b[A', down: '\x1b[B', enter: '\r', ctrlc: '\x03' };
+  const send = (s) => { const t = composeTarget(); if (t) { t.typedAt = Date.now(); sendInput(t, enc.encode(s)); } };
+  const grow = () => { text.style.height = 'auto'; text.style.height = text.scrollHeight + 'px'; };
+  text.addEventListener('input', grow);
+  // Keep the phone keyboard up: don't let the buttons take focus from the text box.
+  for (const b of form.querySelectorAll('button')) b.addEventListener('pointerdown', (e) => e.preventDefault());
+  $('#cb-keys').addEventListener('click', (e) => { const k = e.target.closest('button')?.dataset.key; if (k) send(KEYS[k]); });
+  form.addEventListener('submit', (e) => {
+    e.preventDefault();
+    const t = composeTarget(), v = text.value;
+    if (!t) return;
+    if (v) t.term.paste(v); // bracketed paste when the app asks for it, so newlines don't submit early
+    // Give the app a moment to take the paste before Enter.
+    setTimeout(() => send('\r'), v ? 60 : 0);
+    text.value = ''; grow();
+  });
+  text.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); form.requestSubmit(); }
+  });
+}
