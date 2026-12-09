@@ -1180,9 +1180,10 @@ function filesDir() {
 async function showFiles(path) {
   const id = current || '';
   const hub = hubOf(id);
+  const opening = page !== 'files';
   openPage('files');
   const list = $('#fx-list');
-  list.focus();
+  if (opening) focusSearch('fx');
   let data;
   try {
     const r = await fetch(onHub(`/api/ls?${new URLSearchParams({ path })}`, hub));
@@ -1199,12 +1200,24 @@ async function showFiles(path) {
   $('#fx-hub').textContent = hub;
   $('#fx-hub').hidden = !hub;
   const from = fx.path.startsWith(data.path) ? fx.path.slice(data.path.replace(/\/$/, '').length + 1).split('/')[0] : '';
+  if (fx.path !== data.path) $('#fx-q').value = ''; // the filter is for one folder
   fx.path = data.path;
+  fx.data = data;
   savePanel({ dir: data.path }, id);
   $('#fx-path').value = data.display;
   $('#fx-path').scrollLeft = $('#fx-path').scrollWidth;
   $('#fx-hidden').classList.toggle('on', fx.hidden);
-  const entries = data.entries.filter((e) => fx.hidden || !e.name.startsWith('.'));
+  fxDraw(from);
+}
+
+/** Draw the Files page's folder listing, filtered by the search box; select entry `from` (else the first). */
+function fxDraw(from) {
+  const { data, hub } = fx;
+  const list = $('#fx-list');
+  const q = $('#fx-q').value.trim();
+  const match = matcher(q);
+  // Hidden entries count when shown, or when the filter itself starts with a dot.
+  const entries = data.entries.filter((e) => (fx.hidden || !e.name.startsWith('.') || q.startsWith('.')) && match(e.name));
   const join = (name) => `${data.path.replace(/\/$/, '')}/${name}`;
   list.replaceChildren(...entries.map((e, i) => el('div', {
     class: `row-f${e.dir ? ' dir' : ''}`,
@@ -1216,11 +1229,12 @@ async function showFiles(path) {
   el('span', { class: 'meta' }, e.dir ? '' : size(e.size)),
   el('button', { class: 'icon vs', title: 'Open in VS Code', onclick: (ev) => { ev.stopPropagation(); openInCode(join(e.name), undefined, hub); } }, '⧉'),
   )));
-  if (!entries.length) list.append(el('div', { class: 'msg' }, 'Empty folder'));
+  if (!entries.length) list.append(el('div', { class: 'msg' }, q ? 'No matches' : 'Empty folder'));
   list.scrollTop = 0;
   fx.entries = entries.map((e) => ({ ...e, path: join(e.name) }));
   fxSelect(Math.max(0, entries.findIndex((e) => e.name === from)), true); // back up: land on the folder we came from
 }
+$('#fx-q').oninput = () => { if (fx.data) fxDraw(fx.entries?.[fx.sel]?.name); };
 
 /** Select row `i` on the Files page and preview it on the right (debounced while scrolling with keys). */
 function fxSelect(i, now) {
@@ -1256,6 +1270,8 @@ function fxKey(e) {
   else if (e.key === 'End') fxSelect(rows.length - 1);
   else if (e.key === 'Enter' || e.key === 'ArrowRight') { if (fx.entries?.[fx.sel]?.dir) rows[fx.sel].click(); }
   else if (e.key === 'Backspace' || e.key === 'ArrowLeft') $('#fx-up').click();
+  else if (e.key === '/') $('#fx-q').focus();
+  else if (e.key.length === 1 && e.key !== ' ') { $('#fx-q').focus(); return false; } // type-ahead: the key lands in the filter
   else return false;
   return true;
 }
@@ -1281,8 +1297,13 @@ $('#fx-hidden').onclick = () => { fx.hidden = !fx.hidden; localStorageSet('fxHid
 $('#fx-path').addEventListener('keydown', (e) => { if (e.key === 'Enter') showFiles($('#fx-path').value.trim() || '~'); });
 // Keys work anywhere on the page except while typing a path (or with a dialog open).
 document.addEventListener('keydown', (e) => {
-  if (page !== 'files' || e.altKey || e.ctrlKey || e.metaKey || e.target === $('#fx-path') || document.querySelector('dialog[open]')) return;
+  if (page !== 'files' || e.altKey || e.ctrlKey || e.metaKey || e.target.closest?.('input') || document.querySelector('dialog[open]')) return;
   if (fxKey(e)) e.preventDefault();
+});
+searchKeys('fx', (e) => {
+  if (e.ctrlKey) return false;
+  if (['ArrowDown', 'ArrowUp', 'PageDown', 'PageUp', 'Enter'].includes(e.key) || (e.key === 'Backspace' && !$('#fx-q').value)) return fxKey(e);
+  return false;
 });
 $('#fx-show').onclick = () => { if (fx.shownPath) openFile(fx.shownPath); };
 $('#fx-pv-code').onclick = () => { if (fx.shownPath) openInCode(fx.shownPath, undefined, fx.hub); };
@@ -1304,8 +1325,7 @@ $('#prs-close').onclick = () => closePage();
 
 /** Full-screen page of the user's open PRs on GitHub and Azure DevOps. */
 function showPrs(refresh) {
-  openPage('prs');
-  $('#prs-list').focus();
+  if (page !== 'prs') { openPage('prs'); focusSearch('prs'); }
   if (prs.data) drawPrs();
   else $('#prs-list').replaceChildren(el('div', { class: 'msg' }, 'Loading…'));
   if (refresh || !prs.data || Date.now() - prs.at > PR_STALE_MS) loadPrs();
@@ -1418,8 +1438,16 @@ function prRow(p) {
     claudeBtn);
 }
 
+/** Text a PR is searched by. */
+function prText(p) {
+  return [`${p.source === 'github' ? '#' : '!'}${p.number}`, p.title, p.repo, p.author, p.branch, p.target, p.draft && 'draft', p.pending && 'your review', p.conflicts && 'conflict', REVIEW[p.review]?.[1], CHECKS[p.checks]?.[1]].filter(Boolean).join(' ');
+}
+
 function drawPrs() {
-  const { prs: items, errors } = prs.data;
+  const q = $('#prs-q').value.trim();
+  const match = matcher(q);
+  const { errors } = prs.data;
+  const items = prs.data.prs.filter((p) => match(prText(p)));
   const mine = items.filter((p) => p.role === 'author');
   const review = items.filter((p) => p.role === 'reviewer').sort((a, b) => b.pending - a.pending);
   const pending = review.filter((p) => p.pending).length;
@@ -1439,10 +1467,15 @@ function drawPrs() {
       for (const p of prsOfRepo) list.append(prRow(p));
     }
   };
-  section('Mine', mine);
-  section('To review', review, pending ? ` · ${pending} waiting for you` : '');
+  if (q && !items.length) list.append(el('div', { class: 'msg' }, 'No matches'));
+  else {
+    if (!q || mine.length) section('Mine', mine);
+    if (!q || review.length) section('To review', review, pending ? ` · ${pending} waiting for you` : '');
+  }
   listSelect('prs');
 }
+
+$('#prs-q').oninput = () => { if (prs.data) drawPrs(); };
 
 // ------------------------------------------------------------ Azure DevOps work items
 
@@ -1457,8 +1490,7 @@ $('#issues-close').onclick = () => closePage();
 
 /** Full-screen page of the open Azure DevOps work items assigned to the user. */
 function showIssues(refresh) {
-  openPage('issues');
-  $('#issues-list').focus();
+  if (page !== 'issues') { openPage('issues'); focusSearch('issues'); }
   if (issues.data) drawIssues();
   else $('#issues-list').replaceChildren(el('div', { class: 'msg' }, 'Loading…'));
   if (refresh || !issues.data || Date.now() - issues.at > PR_STALE_MS) loadIssues();
@@ -1520,11 +1552,14 @@ function issueRow(i) {
 }
 
 function drawIssues() {
-  const { issues: items, errors } = issues.data;
+  const q = $('#issues-q').value.trim();
+  const match = matcher(q);
+  const { errors } = issues.data;
+  const items = issues.data.issues.filter((i) => match([i.id, i.title, i.kind, i.state, i.iteration, i.project].filter(Boolean).join(' ')));
   $('#issues-info').textContent = `${age(issues.at) === 'now' ? 'updated just now' : `updated ${age(issues.at)} ago`}`;
   const list = $('#issues-list');
   list.replaceChildren(...errors.map((e) => el('div', { class: 'err' }, e)));
-  if (!items.length) { list.append(el('div', { class: 'msg' }, errors.length ? '' : 'No open work items assigned to you.')); return; }
+  if (!items.length) { list.append(el('div', { class: 'msg' }, q ? 'No matches' : errors.length ? '' : 'No open work items assigned to you.')); return; }
   const byState = new Map(ISSUE_STATES.map((s) => [s, []]));
   for (const i of items) {
     if (!byState.has(i.state)) byState.set(i.state, []);
@@ -1538,6 +1573,8 @@ function drawIssues() {
   }
   listSelect('issues');
 }
+
+$('#issues-q').oninput = () => { if (issues.data) drawIssues(); };
 
 // ------------------------------------------------------------ PR / work item page keys
 
@@ -1566,6 +1603,8 @@ function listKey(e) {
   if (move) listSelect(page, i + move);
   else if (e.key === 'Home') listSelect(page, 0);
   else if (e.key === 'End') listSelect(page, rows.length - 1);
+  else if (e.key === 'Enter' && e.ctrlKey) button('.go.claude');
+  else if (e.key === '/') $(`#${page}-q`).focus();
   else if (e.key === 'Enter') window.open(row.dataset.key, '_blank', 'noopener');
   else if (e.key === 'ArrowRight') button('.go.jump');
   else if (e.key === 'c' && !e.shiftKey) button('.go.claude');
@@ -1574,10 +1613,43 @@ function listKey(e) {
   return true;
 }
 document.addEventListener('keydown', (e) => {
-  if ((page !== 'prs' && page !== 'issues') || e.altKey || e.ctrlKey || e.metaKey || document.querySelector('dialog[open]')) return;
+  if ((page !== 'prs' && page !== 'issues') || e.altKey || (e.ctrlKey && e.key !== 'Enter') || e.metaKey || document.querySelector('dialog[open]')) return;
   if (e.target.closest?.('input, textarea, .term')) return;
   if (listKey(e)) e.preventDefault();
 });
+
+for (const name of ['prs', 'issues']) {
+  searchKeys(name, (e) => (['ArrowDown', 'ArrowUp', 'PageDown', 'PageUp'].includes(e.key) && !e.ctrlKey) || e.key === 'Enter' ? listKey(e) : false);
+}
+
+// ------------------------------------------------------------ list search
+
+/** Case-insensitive filter: text matches when it contains every word of `q`. */
+function matcher(q) {
+  const words = q.toLowerCase().split(/\s+/).filter(Boolean);
+  return (text) => { const t = String(text).toLowerCase(); return words.every((w) => t.includes(w)); };
+}
+
+/** Empty the search box of page `name` and put the cursor in it (not on touch, where it would pop up the keyboard). */
+function focusSearch(name) {
+  const q = $(`#${name}-q`);
+  if (q.value) { q.value = ''; q.dispatchEvent(new Event('input')); }
+  if (!document.body.classList.contains('touch')) q.focus();
+}
+
+/** Keys in page `name`'s search box: `onKey(e)` handles list keys (true = handled); Esc clears the box,
+ * then closes the page; Tab moves to the list, where the single-letter keys work. */
+function searchKeys(name, onKey) {
+  const q = $(`#${name}-q`);
+  q.addEventListener('keydown', (e) => {
+    if (e.altKey || e.metaKey || e.isComposing) return;
+    if (e.key === 'Escape' && q.value) { q.value = ''; q.dispatchEvent(new Event('input')); }
+    else if (e.key === 'Tab' && !e.shiftKey) $(`#${name}-list`).focus();
+    else if (!onKey(e)) return;
+    e.preventDefault();
+    e.stopPropagation();
+  });
+}
 
 // ------------------------------------------------------------ ports
 

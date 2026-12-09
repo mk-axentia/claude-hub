@@ -92,7 +92,10 @@
       <button id="fx-close" class="icon" title="Back to the session (Esc)"><span class="key">Esc</span> ×</button>
     </header>
     <div id="fx-split">
-      <div id="fx-list" tabindex="-1"></div>
+      <div id="fx-left">
+        <input id="fx-q" class="search" type="search" spellcheck="false" autocomplete="off" placeholder="Filter this folder  /" aria-label="Filter this folder">
+        <div id="fx-list" tabindex="-1"></div>
+      </div>
       <div id="fx-pv">
         <header>
           <span id="fx-name"></span>
@@ -107,8 +110,9 @@
   <div id="prs" class="fullpage" hidden>
     <header>
       <h2>Pull requests</h2>
+      <input id="prs-q" class="search" type="search" spellcheck="false" autocomplete="off" placeholder="Search pull requests  /" aria-label="Search pull requests">
       <span id="prs-info" class="items-info"></span>
-      <span class="key">↑↓ select · Enter open · R review · C Claude · → session</span>
+      <span class="key">↑↓ select · Enter open · Ctrl+Enter Claude · Tab, then R review · → session</span>
       <button id="prs-refresh" class="icon items-refresh" title="Refresh">⟳</button>
       <button id="prs-close" class="icon" title="Back to the session (Esc)"><span class="key">Esc</span> ×</button>
     </header>
@@ -117,8 +121,9 @@
   <div id="issues" class="fullpage" hidden>
     <header>
       <h2>Work items</h2>
+      <input id="issues-q" class="search" type="search" spellcheck="false" autocomplete="off" placeholder="Search work items  /" aria-label="Search work items">
       <span id="issues-info" class="items-info"></span>
-      <span class="key">↑↓ select · Enter open · C Claude · → session</span>
+      <span class="key">↑↓ select · Enter open · Ctrl+Enter Claude · Tab, then → session</span>
       <button id="issues-refresh" class="icon items-refresh" title="Refresh">⟳</button>
       <button id="issues-close" class="icon" title="Back to the session (Esc)"><span class="key">Esc</span> ×</button>
     </header>
