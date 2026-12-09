@@ -45,6 +45,10 @@ closing the browser does not affect the sessions; reopen the page and they are t
   drawer under that Claude session, started in its directory. Each Claude session
   has its own; Ctrl+` again focuses it / closes the drawer (the shell keeps running).
   It is not listed with the other shells and is closed when its Claude session ends.
+- Copy popups (`claude-hub copy`): shown right away only from the session you are on. One
+  from another session waits there (orange ⧉ next to its name) and opens when you switch to
+  it. The last 20 per session are listed under the current session in the sidebar; click one
+  to open it again.
 - Files: paths to images, PDF, HTML, Markdown, text/code, JSON, CSV/TSV, audio and
   video printed in a terminal are clickable and open in the preview panel (Markdown
   and text are rendered server-side). `claude-hub open <file|dir>` shows a file or a
@@ -67,7 +71,8 @@ closing the browser does not affect the sessions; reopen the page and they are t
   the PR page, starts at the current session's directory; clicking a file goes back to
   the session and previews it in its side panel. **VS Code** opens a folder/file on the laptop via Remote-SSH
   (`vscode://vscode-remote/ssh-remote+<host>/path`; host defaults to this machine's
-  hostname, Shift+click the button to change it). `claude-hub code [dir]` asks the
+  hostname, Shift+click the button to change it; with `CLAUDE_HUB_ACCESS=local` it opens
+  the path on this machine instead). `claude-hub code [dir]` asks the
   browser to do the same (asks with a button if the browser blocks the launch). Paste or drop a file (e.g. a
   screenshot) into the page to upload it to `~/.cache/claude-hub/uploads/` and
   insert its path. Claude Code then attaches it like a dropped image.
@@ -83,6 +88,10 @@ closing the browser does not affect the sessions; reopen the page and they are t
   <az account>` per organisation in `CLAUDE_HUB_ADO_ORGS` (comma-separated names or URLs;
   default: the `az devops configure` organisation). A source that fails (e.g. expired
   PAT) shows its error above the list. Refreshed every 2 min; ⟳ refreshes now.
+- Work items (sidebar, Alt+I): open Azure DevOps work items assigned to you (`az boards query`,
+  same organisations as the PR page), grouped by state, with type, iteration and last change.
+  States such as Closed, Done, Resolved and Rejected are left out. **Claude** starts a session
+  with the work item in its system prompt and its link under the session in the sidebar (📋).
 - **Ports** (Alt+O, sidebar bottom): the host's TCP listeners on loopback/all
   interfaces (`ss -ltnp`), those started from a hub session first (by process tree,
   or the inherited `HUB_ID` for detached background servers) with **↪ name** to the
@@ -117,7 +126,7 @@ claude-hub ls                   list sessions
 claude-hub attach <name|id>     attach in a terminal (e.g. over plain ssh)
 claude-hub new [claude|shell] [dir]
 claude-hub open <file|dir>      show a file in the preview / a folder on the Files page
-claude-hub code [dir]           open in VS Code on the laptop (Remote-SSH)
+claude-hub code [dir]           open in VS Code on the laptop (Remote-SSH, or locally)
 claude-hub copy [file]          pop up text (file or stdin) with a Copy button
 ```
 
@@ -133,6 +142,51 @@ ports (`<port>.<name>.localhost`) need their own cookie, set from the link on th
 (key in `~/.config/claude-hub/proxy-key`, never the access token; the cookie is
 stripped before forwarding), and accept requests only from the hub's or other opened
 ports' origins. Do not expose port 1820 on the LAN.
+
+## SSH or local
+
+`CLAUDE_HUB_ACCESS` says where the browser runs:
+
+- `ssh` (default on Linux): on another machine, through the SSH tunnel above. `claude-hub url`
+  prints `http://claude.localhost`, VS Code buttons use Remote-SSH, and Claude sessions are told
+  the user cannot see this host's files directly.
+- `local` (default on Windows): on the hub's own machine. `claude-hub url` prints
+  `http://localhost:1820`, VS Code opens paths locally (`vscode://file/...`).
+
+Everything else (sessions, PR page, ports, previews) works the same either way. Set it in the
+service environment, or in `~/.config/claude-hub/env` (see below).
+
+## Windows (run on your own PC)
+
+The same hub also runs natively on Windows, for use in a browser on the same machine (no SSH
+tunnel). Differences from Linux:
+
+- No tmux: each session runs in its own small holder process (`claude-hub host <id>`) that owns
+  the terminal (ConPTY) and keeps recent output, replayed when a browser attaches. Holders
+  outlive the server, so restarting or upgrading the hub keeps the sessions; they end on logoff
+  or reboot (Claude sessions then show up under **Ended** with Resume).
+- Shells are Windows PowerShell (`CLAUDE_HUB_SHELL` to change). Claude starts as `claude.exe`
+  directly, with the same hooks.
+- Repos are looked up under `CLAUDE_HUB_ROOTS` (`;`-separated, default your user folder) for the
+  new-session suggestions and the PR page's checkouts; the first root is the default folder.
+- `CLAUDE_HUB_ACCESS` defaults to `local`; set it to `ssh` to use the hub from another machine
+  through an SSH tunnel (OpenSSH server on Windows). `claude-hub attach` is not available; use
+  the browser.
+
+Install (Rust needed) and start at logon as the scheduled task `claude-hub`:
+
+```
+powershell -NoProfile -File deploy\install-windows.ps1
+```
+
+It builds the release exe, copies it to `%LOCALAPPDATA%\claude-hub`, adds that folder to your
+PATH, registers and starts the task and prints the sign-in link; afterwards open
+`http://localhost:1820`. Run it again to upgrade. Settings that the task cannot pass as
+environment variables go in `~/.config/claude-hub/env`, one `KEY=value` per line, e.g.
+`CLAUDE_HUB_ROOTS=C:\repo` or `CLAUDE_HUB_ADO_ORGS=myorg`.
+
+On the PR page, **Review** starts a Claude session that runs `/code-review` on the PR in its
+local checkout. It does not pass `--comment`, so nothing is posted to the PR.
 
 ## Development
 

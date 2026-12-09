@@ -113,6 +113,14 @@ fn artifact_title(input: &serde_json::Value) -> String {
         .unwrap_or_default()
 }
 
+/// The session name to show for a Claude session that was started without a name:
+/// the terminal title Claude Code sets from the conversation, minus its status glyph.
+/// None until Claude has picked a title of its own.
+pub fn name_from_title(title: &str) -> Option<String> {
+    let name = title.trim_start_matches(|c: char| !c.is_alphanumeric()).trim();
+    (!name.is_empty() && name != "Claude Code").then(|| name.chars().take(60).collect())
+}
+
 /// Links (PRs, artifacts) worked on in the session, oldest first, as stored in
 /// `@hub_links`: entries separated by tabs, each `<url> <title>`.
 pub fn parse_links(raw: &str) -> Vec<(String, String)> {
@@ -304,8 +312,16 @@ pub fn pr_urls(text: &str) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{artifact_urls, command_pr_urls, parse_links, pr_urls, works_on_artifact, works_on_pr};
+    use super::{artifact_urls, command_pr_urls, name_from_title, parse_links, pr_urls, works_on_artifact, works_on_pr};
     use serde_json::json;
+
+    #[test]
+    fn names_from_claude_titles() {
+        assert_eq!(name_from_title("✳ Strukton accelerometer sensor logs").as_deref(), Some("Strukton accelerometer sensor logs"));
+        assert_eq!(name_from_title("◐ Claude hub reconnecting loop").as_deref(), Some("Claude hub reconnecting loop"));
+        assert_eq!(name_from_title("✳ Claude Code"), None);
+        assert_eq!(name_from_title(""), None);
+    }
 
     #[test]
     fn only_pr_work_counts() {

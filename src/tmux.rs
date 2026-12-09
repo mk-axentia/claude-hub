@@ -129,6 +129,7 @@ const FIELDS: &[&str] = &[
     "@hub_reason",
     "@hub_parent",
     "@hub_links",
+    "@hub_auto_name",
 ];
 
 pub fn list() -> Vec<Live> {
@@ -162,9 +163,13 @@ pub fn list() -> Vec<Live> {
             } else {
                 f[3].to_string()
             };
+            let name = (f[15] == "1")
+                .then(|| crate::hook::name_from_title(f[10]))
+                .flatten()
+                .unwrap_or_else(|| if f[1].is_empty() { f[0] } else { f[1] }.into());
             Some(Live {
                 id: f[0].into(),
-                name: if f[1].is_empty() { f[0] } else { f[1] }.into(),
+                name,
                 kind,
                 status,
                 since: num(f[4]),
@@ -217,21 +222,11 @@ pub fn now_ms() -> u64 {
         .unwrap_or(0)
 }
 
-/// Added to the system prompt of Claude sessions started by the hub.
-const HUB_PROMPT: &str = "This session runs inside claude-hub: the user views it in a browser \
-(often installed as an app), connected over SSH from another machine, so they cannot see files on \
-this host directly. To show the user a file, run `claude-hub open <path>`: it renders in their \
-preview panel - images, PDF, HTML, Markdown (rendered), text/code/logs, JSON, CSV/TSV, audio and \
-video. `claude-hub open <dir>` shows a directory on the Files page. When the user asks to open a \
-repo or folder in VS Code, run `claude-hub code <dir>`: it opens VS Code on their computer via \
-Remote-SSH. Whenever you give the user text to paste somewhere (a command, config, message), \
-also pipe it to `claude-hub copy` (or `claude-hub copy <file>`): it pops up with a Copy button, \
-since copying from the terminal is awkward. Files the user pastes or drops arrive under ~/.cache/claude-hub/uploads/.";
-
 pub enum Launch {
     Shell,
-    /// `prompt` is appended to the hub's system prompt.
-    Claude { resume: Option<String>, cont: bool, prompt: String },
+    /// `prompt` is appended to the hub's system prompt; `initial` (if any) is sent as the
+    /// first user message.
+    Claude { resume: Option<String>, cont: bool, prompt: String, initial: String },
 }
 
 /// Fish single-quoted string.
@@ -252,16 +247,19 @@ pub fn new_session(launch: Launch, name: &str, cwd: &str) -> anyhow::Result<Stri
         .collect();
     let (kind, program) = match launch {
         Launch::Shell => ("shell", vec!["fish".to_string(), "-l".into()]),
-        Launch::Claude { resume, cont, prompt } => {
+        Launch::Claude { resume, cont, prompt, initial } => {
             let mut script = format!(
                 "exec claude --settings {} --append-system-prompt {}",
                 fish_quote(&paths::hooks_settings().to_string_lossy()),
-                fish_quote(&format!("{HUB_PROMPT}{prompt}")),
+                fish_quote(&format!("{}{prompt}", paths::hub_prompt())),
             );
             if let Some(sid) = resume.filter(|s| !s.is_empty()) {
                 script += &format!(" --resume {}", fish_quote(&sid));
             } else if cont {
                 script += " --continue";
+            }
+            if !initial.is_empty() {
+                script += &format!(" -- {}", fish_quote(&initial));
             }
             ("claude", vec!["fish".into(), "-l".into(), "-c".into(), script])
         }
@@ -283,7 +281,8 @@ pub fn new_session(launch: Launch, name: &str, cwd: &str) -> anyhow::Result<Stri
     args.extend(program);
     let refs: Vec<&str> = args.iter().map(String::as_str).collect();
     run(&refs)?;
-    let name = if name.trim().is_empty() {
+    let auto = name.trim().is_empty();
+    let name = if auto {
         cwd.file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_else(|| id.clone())
@@ -291,6 +290,9 @@ pub fn new_session(launch: Launch, name: &str, cwd: &str) -> anyhow::Result<Stri
         name
     };
     set_option(&id, "@hub_name", &name)?;
+    if auto && kind == "claude" {
+        set_option(&id, "@hub_auto_name", "1")?;
+    }
     set_option(&id, "@hub_kind", kind)?;
     set_option(&id, "@hub_since", &now_ms().to_string())?;
     Ok(id)

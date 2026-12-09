@@ -24,7 +24,7 @@ function connectEvents() {
     const msg = JSON.parse(e.data);
     if (msg.open) { openFor(msg.open.session, msg.open.path, msg.open.dir); return; }
     if (msg.code) { codeRequest(msg.code.path); return; }
-    if (msg.copy) { showCopy(msg.copy.text, msg.copy.session); return; }
+    if (msg.copy) { onCopy(msg.copy); return; }
     checkBuild(msg.build);
     state = msg;
     onState();
@@ -61,6 +61,7 @@ let listOrder = [];  // session ids as last shown in the list
 
 function onState() {
   $('#host').textContent = state.host || 'hub';
+  if (firstState) initCopySeen();
   const ids = new Set(state.sessions.map((s) => s.id));
   let answered = false;
   for (const s of state.sessions) {
@@ -194,7 +195,8 @@ function render() {
       el('div', { class: 'txt' },
         el('div', { class: 'name', ondblclick: (e) => { e.stopPropagation(); rename(s); } }, s.name,
           s.id !== current && shown(s.id).length ? el('span', { class: 'clip', title: 'Files shown in this session' }, ` 📎${shown(s.id).length}`) : '',
-          ...(s.id !== current ? linkCounts(s.links) : [])),
+          ...(s.id !== current ? linkCounts(s.links) : []),
+          s.id !== current && pendingCopy(s.id) ? el('span', { class: 'clip copy-wait', title: 'Text to copy is waiting: switch to this session to see it' }, ' ⧉') : ''),
         el('div', { class: 'sub' }, sub)),
       el('div', { class: 'meta' },
         badge || el('span', { class: 'age' }, s.kind === 'claude' ? age(s.since) : ''),
@@ -209,6 +211,7 @@ function render() {
     list.append(item);
     if (s.id === current && shown(s.id).length) list.append(shownList(s.id));
     if (s.id === current && s.links?.length) list.append(linkList(s.links));
+    if (s.id === current && copies(s.id).length) list.append(copyList(s.id));
   };
   if (claude.length) { list.append(el('div', { class: 'group' }, 'Claude')); claude.forEach(row); }
   if (shells.length) { list.append(el('div', { class: 'group' }, 'Shells')); shells.forEach(row); }
@@ -234,6 +237,7 @@ function render() {
   document.title = `${waiting ? `(${waiting}) ` : ''}${current ? (state.sessions.find((s) => s.id === current)?.name + ' · ') : ''}${state.host || 'hub'}`;
   $('#empty').hidden = !!current || !!page;
   $('#prs-nav').classList.toggle('active', page === 'prs');
+  $('#issues-nav').classList.toggle('active', page === 'issues');
   $('#files-nav').classList.toggle('active', page === 'files');
   $('#ports-nav').classList.toggle('active', page === 'ports');
 }
@@ -350,6 +354,7 @@ function select(id) {
   if (window.matchMedia('(max-width: 760px)').matches) document.body.classList.add('side-hidden');
   t.term.focus();
   render();
+  showPendingCopy();
 }
 
 new ResizeObserver(() => {
@@ -468,6 +473,7 @@ const SHORTCUTS = [
   ['Panels', [
     ['Alt+F', 'Toggle the Files page'],
     ['Alt+P', 'Toggle your open pull requests'],
+    ['Alt+I', 'Toggle your Azure DevOps work items'],
     ['Alt+O', 'Toggle the Ports page'],
     ['Alt+←', 'Close the side panel'],
     ['Esc', 'Close preview (when focused) or page'],
@@ -498,6 +504,55 @@ $('#keys-btn').onclick = showKeys;
 $('#update-btn').onclick = hardReload;
 $('#reload-btn').onclick = hardReload;
 $('#keys').addEventListener('close', () => terms.get(current)?.term.focus());
+
+// `claude-hub copy` from a session you are not looking at waits until you switch to it.
+// copySeen: session id -> time of its newest copy popup already shown (survives reloads).
+const copySeen = JSON.parse(localStorageGet('copySeen') || '{}');
+
+function copies(id) {
+  return [...(state.copies?.[id] || [])].reverse();
+}
+
+function markCopySeen(id, at) {
+  if (!id || (copySeen[id] || 0) >= at) return;
+  copySeen[id] = at;
+  saveCopySeen();
+}
+
+function saveCopySeen() {
+  if (state.sessions) for (const k of Object.keys(copySeen)) if (!state.sessions.some((s) => s.id === k)) delete copySeen[k];
+  localStorageSet('copySeen', JSON.stringify(copySeen));
+}
+
+/** First state in this browser: copy popups from before it count as seen, so they do not pop up. */
+function initCopySeen() {
+  if (localStorageGet('copySeen') !== null) return;
+  for (const [id, list] of Object.entries(state.copies || {})) copySeen[id] = list[list.length - 1]?.at || 0;
+  saveCopySeen();
+}
+
+/** Newest copy popup of session `id` not shown yet, if any. */
+function pendingCopy(id) {
+  const c = copies(id)[0];
+  return c && c.at > (copySeen[id] || 0) ? c : null;
+}
+
+/** A copy popup arrived: show it when it comes from the current session, else let it wait. */
+function onCopy({ text, session, at }) {
+  if (!session || session === current) {
+    showCopy(text, session);
+    markCopySeen(session, at);
+  }
+  render();
+}
+
+/** Show the copy popup waiting for the current session, if any. */
+function showPendingCopy() {
+  const c = pendingCopy(current);
+  if (!c || $('#copy').open) return;
+  showCopy(c.text, current);
+  markCopySeen(current, c.at);
+}
 
 /** `claude-hub copy`: show the text with a Copy button (Esc or Copy closes it). */
 function showCopy(text, sid) {
@@ -540,6 +595,7 @@ function globalShortcut(e) {
   if (e.code === 'KeyT') { openDialog('shell'); return true; }
   if (e.code === 'KeyF') { toggleFiles(); return true; }
   if (e.code === 'KeyP') { togglePrs(); return true; }
+  if (e.code === 'KeyI') { toggleIssues(); return true; }
   if (e.code === 'KeyO') { togglePorts(); return true; }
   if (e.code === 'KeyJ') {
     const next = nextPending(current);
@@ -689,7 +745,6 @@ async function forget(e) {
 // ------------------------------------------------------------ new-session dialog
 
 const dlg = $('#dlg');
-const DEFAULT_CWD = '~/hub';
 let convTimer = null;
 
 // The cwd the new-session dialog would suggest: the current session's, else the last used.
@@ -697,7 +752,7 @@ function defaultCwd() {
   const cur = state.sessions.find((s) => s.id === current);
   // Claude Code never remembers trust for ~ itself, so default to a trusted subfolder.
   const prev = cur?.cwd || localStorageGet('lastCwd');
-  return !prev || prev === '~' ? DEFAULT_CWD : prev;
+  return !prev || prev === '~' ? (state.default_cwd || '~/hub') : prev;
 }
 
 async function quickClaude() {
@@ -747,7 +802,7 @@ $('#dlg-form').addEventListener('submit', async (e) => {
   if (e.submitter?.value !== 'ok') return;
   e.preventDefault();
   const kind = dlg.querySelector('input[name=kind]:checked').value;
-  const cwd = $('#f-cwd').value.trim() || DEFAULT_CWD;
+  const cwd = $('#f-cwd').value.trim() || state.default_cwd || '~/hub';
   const conv = $('#f-conv').value;
   const body = { kind, cwd, name: $('#f-name').value.trim() };
   if (kind === 'claude' && conv === '@continue') body.cont = true;
@@ -794,7 +849,14 @@ const VIDEO = 'mp4|webm|mov';
 const AUDIO = 'mp3|wav|ogg|oga|m4a|flac';
 const DOC = 'md|markdown|mdx|txt|log|json|jsonl|csv|tsv|ya?ml|toml|xml|ini|conf|cfg|env|rs|py|ts|tsx|js|mjs|sh|fish|ps1|cs|go|sql|kql|diff|patch';
 const PREVIEWABLE = `${IMAGE}|pdf|html?|${VIDEO}|${AUDIO}|${DOC}`;
-const FILE_RE = new RegExp(String.raw`(?:~|\.{1,2})?(?:/[\w.@%+~-]+)+\.(?:${PREVIEWABLE})\b|[\w.@%+-]+(?:/[\w.@%+~-]+)*\.(?:${PREVIEWABLE})\b`, 'gi');
+// Windows drive paths (C:\x\y.png, C:/x/y.png) first, then Unix-style and relative paths
+// (relative ones may use \ too).
+const FILE_RE = new RegExp(String.raw`[a-z]:[\\/](?:[\w.@%+~-]+[\\/])*[\w.@%+~-]+\.(?:${PREVIEWABLE})\b|(?:~|\.{1,2})?(?:/[\w.@%+~-]+)+\.(?:${PREVIEWABLE})\b|[\w.@%+-]+(?:[\\/][\w.@%+~-]+)*\.(?:${PREVIEWABLE})\b`, 'gi');
+
+/** Paths with `/` separators (the server accepts both; names are split on `/`). */
+function slashes(path) {
+  return state.platform === 'windows' ? path.replace(/\\/g, '/') : path;
+}
 
 // The side panel is per session: what is open (persisted across reloads) and the preview history.
 const panels = JSON.parse(localStorageGet('panels') || '{}'); // session id -> {mode, path, cwd, dir}
@@ -879,7 +941,7 @@ function fileLinks(t) {
           range: { start: { x: start + 1, y }, end: { x: end + 1, y } },
           text: m[0],
           decorations: { underline: true, pointerCursor: true },
-          activate: (ev, txt) => preview(txt, sessionCwd(t.id)),
+          activate: (ev, txt) => preview(slashes(txt), sessionCwd(t.id)),
         });
       }
       callback(links.length ? links : undefined);
@@ -975,28 +1037,41 @@ function shownList(id) {
   return box;
 }
 
-/** Kind of a session link: 'pr' or 'artifact'. */
-function linkKind(url) {
-  return /^https:\/\/claude\.ai\//.test(url) ? 'artifact' : 'pr';
+/** Copy popups of the current session, newest first: click one to open it again. */
+function copyList(id) {
+  const items = copies(id);
+  const box = el('div', { class: 'shown-side' }, ...items.slice(0, SHOWN_MAX).map((c) => el('div', {
+    class: 'sf',
+    title: `${c.text.length > 400 ? c.text.slice(0, 400) + '…' : c.text}\n\ncopy popup: ${age(c.at)} (click to open again)`,
+    onclick: () => showCopy(c.text, id),
+  }, `⧉ ${c.text.trim().split('\n')[0] || '(empty)'}`)));
+  return box;
 }
 
-const LINK_ICON = { pr: '🔀', artifact: '✦' };
+/** Kind of a session link: 'pr', 'issue' (Azure DevOps work item) or 'artifact'. */
+function linkKind(url) {
+  if (/^https:\/\/claude\.ai\//.test(url)) return 'artifact';
+  return /\/_workitems\/edit\/\d+/.test(url) ? 'issue' : 'pr';
+}
+
+const LINK_ICON = { pr: '🔀', issue: '📋', artifact: '✦' };
+const LINK_NAMES = { pr: 'Pull requests worked on', issue: 'Work items worked on', artifact: 'Artifacts published' };
 
 /** PRs and artifacts worked on in the current session, newest first, under it in the sidebar. */
 function linkList(links) {
   return el('div', { class: 'shown-side links' }, ...[...links].reverse().map(({ url, title }) => {
     const kind = linkKind(url);
-    const label = kind === 'pr' ? prLabel(url) : title || 'artifact';
+    const label = kind === 'pr' ? prLabel(url) : kind === 'issue' ? `${url.split('/').pop()} ${title}` : title || 'artifact';
     return el('a', { class: 'sf', href: url, target: '_blank', rel: 'noopener', title: title ? `${title}\n${url}` : url },
       `${LINK_ICON[kind]} ${label}`);
   }));
 }
 
-/** " 🔀2 ✦1" badges for a session that is not on screen. */
+/** " 🔀2 📋1 ✦1" badges for a session that is not on screen. */
 function linkCounts(links = []) {
-  return ['pr', 'artifact'].map((kind) => {
+  return ['pr', 'issue', 'artifact'].map((kind) => {
     const n = links.filter((l) => linkKind(l.url) === kind).length;
-    return n ? el('span', { class: 'clip', title: kind === 'pr' ? 'Pull requests worked on' : 'Artifacts published' }, ` ${LINK_ICON[kind]}${n}`) : '';
+    return n ? el('span', { class: 'clip', title: LINK_NAMES[kind] }, ` ${LINK_ICON[kind]}${n}`) : '';
   });
 }
 
@@ -1139,7 +1214,8 @@ function size(n) {
   return `${(n / 1024 ** 3).toFixed(1)} GB`;
 }
 
-$('#fx-up').onclick = () => showFiles(fx.path.replace(/\/[^/]+\/?$/, '') || '/');
+// Up from C:/x is C:/ (a bare "C:" would mean the drive's current folder).
+$('#fx-up').onclick = () => showFiles((fx.path.replace(/\/[^/]+\/?$/, '') || '/').replace(/^([a-z]:)$/i, '$1/'));
 $('#fx-hidden').onclick = () => { fx.hidden = !fx.hidden; localStorageSet('fxHidden', fx.hidden ? '1' : '0'); showFiles(fx.path); };
 $('#fx-path').addEventListener('keydown', (e) => { if (e.key === 'Enter') showFiles($('#fx-path').value.trim() || '~'); });
 // Keys work anywhere on the page except while typing a path (or with a dialog open).
@@ -1149,14 +1225,14 @@ document.addEventListener('keydown', (e) => {
 });
 $('#fx-show').onclick = () => { if (fx.shownPath) openFile(fx.shownPath); };
 $('#fx-pv-code').onclick = () => { if (fx.shownPath) openInCode(fx.shownPath); };
-$('#fx-code').onclick = (e) => { if (e.shiftKey) askSshHost(); else openInCode(fx.path); };
+$('#fx-code').onclick = (e) => { if (e.shiftKey && state.access !== 'local') askSshHost(); else openInCode(fx.path); };
 $('#pv-code').onclick = () => { const { list, index } = pvh(); const h = list[index]; if (h) openInCode(h.path, h.cwd); };
 
 // ------------------------------------------------------------ open pull requests
 
 const prs = { data: null, at: 0, loading: null };
 const PR_STALE_MS = 2 * 60 * 1000;
-let page = null; // 'prs' / 'files' / 'ports' while a full-screen page covers the terminal
+let page = null; // 'prs' / 'issues' / 'files' / 'ports' while a full-screen page covers the terminal
 
 function togglePrs() {
   if (page === 'prs') closePage(); else showPrs();
@@ -1174,12 +1250,13 @@ function showPrs(refresh) {
   if (refresh || !prs.data || Date.now() - prs.at > PR_STALE_MS) loadPrs();
 }
 
-/** Cover the terminal with full-screen page `name` ('prs', 'files' or 'ports'). */
+/** Cover the terminal with full-screen page `name` ('prs', 'issues', 'files' or 'ports'). */
 function openPage(name) {
   if (page === name) return;
   page = name;
   document.body.classList.add('page');
   $('#prs').hidden = name !== 'prs';
+  $('#issues').hidden = name !== 'issues';
   $('#files').hidden = name !== 'files';
   $('#ports').hidden = name !== 'ports';
   if (window.matchMedia('(max-width: 760px)').matches) document.body.classList.add('side-hidden');
@@ -1191,6 +1268,7 @@ function closePage() {
   page = null;
   document.body.classList.remove('page');
   $('#prs').hidden = true;
+  $('#issues').hidden = true;
   $('#files').hidden = true;
   $('#ports').hidden = true;
   fitCurrent();
@@ -1239,17 +1317,19 @@ function prSessions(url) {
   return state.sessions.filter((s) => s.kind === 'claude' && s.links?.some((l) => prKey(l.url) === key)).reverse();
 }
 
-async function prClaude(p, btn) {
+/** New Claude session about PR `p`; with `review`, it starts by running `/code-review` on it. */
+async function prClaude(p, btn, review = false) {
+  const label = btn.textContent;
   btn.disabled = true;
   btn.textContent = 'Starting…';
   try {
-    const { id } = await api('POST', '/api/prs/session', p);
+    const { id } = await api('POST', '/api/prs/session', { ...p, review });
     await waitFor(id);
     select(id);
   } catch (err) {
     toast(err.message, true);
     btn.disabled = false;
-    btn.textContent = 'Claude';
+    btn.textContent = label;
   }
 }
 
@@ -1260,6 +1340,8 @@ function prRow(p) {
   const mark = p.source === 'github' ? '#' : '!';
   const claudeBtn = el('button', { class: 'go new', title: 'New Claude session with this PR in its context, in its local checkout' }, 'Claude');
   claudeBtn.onclick = (e) => { e.preventDefault(); e.stopPropagation(); prClaude(p, claudeBtn); };
+  const reviewBtn = el('button', { class: 'go new', title: 'New Claude session that runs /code-review on this PR (nothing is posted)' }, 'Review');
+  reviewBtn.onclick = (e) => { e.preventDefault(); e.stopPropagation(); prClaude(p, reviewBtn, true); };
   return el('div', { class: `pr${p.draft ? ' draft' : ''}` },
     el('span', { class: 'num' }, `${mark}${p.number}`),
     el('a', { class: 'ti', href: p.url, target: '_blank', rel: 'noopener', title: `${p.title}\n${p.branch} → ${p.target}\n${p.url}` }, p.title),
@@ -1271,6 +1353,7 @@ function prRow(p) {
     el('span', { class: `st rv-${p.review}`, title: r?.[1] || '' }, r?.[0] || ''),
     el('span', { class: 'meta', title: p.source === 'github' ? 'last updated' : 'opened' }, age(Date.parse(p.at))),
     ...sessions.slice(0, 2).map((s) => el('button', { class: 'go jump', title: `Go to session ${s.name}`, onclick: () => select(s.id) }, `↪ ${s.name}`)),
+    reviewBtn,
     claudeBtn);
 }
 
@@ -1297,6 +1380,99 @@ function drawPrs() {
   };
   section('Mine', mine);
   section('To review', review, pending ? ` · ${pending} waiting for you` : '');
+}
+
+// ------------------------------------------------------------ Azure DevOps work items
+
+const issues = { data: null, at: 0, loading: null };
+
+function toggleIssues() {
+  if (page === 'issues') closePage(); else showIssues();
+}
+$('#issues-nav').onclick = () => showIssues();
+$('#issues-refresh').onclick = () => showIssues(true);
+$('#issues-close').onclick = () => closePage();
+
+/** Full-screen page of the open Azure DevOps work items assigned to the user. */
+function showIssues(refresh) {
+  openPage('issues');
+  $('#issues-list').focus();
+  if (issues.data) drawIssues();
+  else $('#issues-list').replaceChildren(el('div', { class: 'msg' }, 'Loading…'));
+  if (refresh || !issues.data || Date.now() - issues.at > PR_STALE_MS) loadIssues();
+}
+
+async function loadIssues() {
+  $('#issues-refresh').classList.add('spin');
+  issues.loading ||= fetch('/api/issues').then(async (r) => {
+    if (!r.ok) throw new Error(await r.text());
+    issues.data = await r.json();
+    issues.at = Date.now();
+  }).catch((err) => { issues.data ||= { issues: [], errors: [] }; issues.data.errors = [err.message]; })
+    .finally(() => { issues.loading = null; });
+  await issues.loading;
+  $('#issues-refresh').classList.remove('spin');
+  const n = issues.data.issues.length;
+  $('#issues-count').replaceChildren(n ? el('span', { title: 'Open work items assigned to you' }, String(n)) : '');
+  if (page === 'issues') drawIssues();
+}
+loadIssues();
+setInterval(() => { if (Date.now() - issues.at > PR_STALE_MS) loadIssues(); }, PR_STALE_MS);
+
+/** Live Claude sessions about the work item (newest first). */
+function issueSessions(i) {
+  const key = `/_workitems/edit/${i.id}`;
+  return state.sessions.filter((s) => s.kind === 'claude' && s.links?.some((l) => l.url.includes(key) && l.url.startsWith(i.org))).reverse();
+}
+
+async function issueClaude(i, btn) {
+  btn.disabled = true;
+  btn.textContent = 'Starting…';
+  try {
+    const { id } = await api('POST', '/api/issues/session', i);
+    await waitFor(id);
+    select(id);
+  } catch (err) {
+    toast(err.message, true);
+    btn.disabled = false;
+    btn.textContent = 'Claude';
+  }
+}
+
+// Section order on the page; other states follow in the order they first appear.
+const ISSUE_STATES = ['Doing', 'Active', 'In Progress', 'Committed', 'Review', 'Blocked', 'To Do', 'Defining', 'Approved', 'New', 'Proposed'];
+
+function issueRow(i) {
+  const sessions = issueSessions(i);
+  const claudeBtn = el('button', { class: 'go new', title: 'New Claude session with this work item in its context' }, 'Claude');
+  claudeBtn.onclick = (e) => { e.preventDefault(); e.stopPropagation(); issueClaude(i, claudeBtn); };
+  return el('div', { class: 'pr' },
+    el('span', { class: 'num' }, String(i.id)),
+    el('a', { class: 'ti', href: i.url, target: '_blank', rel: 'noopener', title: `${i.kind}: ${i.title}\n${i.project}${i.iteration ? ` · ${i.iteration}` : ''}\n${i.url}` }, i.title),
+    el('span', { class: 'tag' }, i.kind),
+    i.iteration ? el('span', { class: 'by' }, i.iteration) : null,
+    el('span', { class: 'meta', title: 'last changed' }, age(Date.parse(i.at))),
+    ...sessions.slice(0, 2).map((s) => el('button', { class: 'go jump', title: `Go to session ${s.name}`, onclick: () => select(s.id) }, `↪ ${s.name}`)),
+    claudeBtn);
+}
+
+function drawIssues() {
+  const { issues: items, errors } = issues.data;
+  $('#issues-info').textContent = `${age(issues.at) === 'now' ? 'updated just now' : `updated ${age(issues.at)} ago`}`;
+  const list = $('#issues-list');
+  list.replaceChildren(...errors.map((e) => el('div', { class: 'err' }, e)));
+  if (!items.length) { list.append(el('div', { class: 'msg' }, errors.length ? '' : 'No open work items assigned to you.')); return; }
+  const byState = new Map(ISSUE_STATES.map((s) => [s, []]));
+  for (const i of items) {
+    if (!byState.has(i.state)) byState.set(i.state, []);
+    byState.get(i.state).push(i);
+  }
+  const cls = (s) => (s === 'Blocked' ? 'state-blocked' : ISSUE_STATES.indexOf(s) >= 0 && ISSUE_STATES.indexOf(s) < 5 ? 'state-active' : '');
+  for (const [st, group] of byState) {
+    if (!group.length) continue;
+    list.append(el('h3', {}, el('span', { class: `tag ${cls(st)}` }, st), el('span', { class: 'cnt' }, ` ${group.length}`)));
+    for (const i of group) list.append(issueRow(i));
+  }
 }
 
 // ------------------------------------------------------------ ports
@@ -1446,8 +1622,13 @@ async function askSshHost() {
 function codeUri(path, cwd) {
   // The browser runs elsewhere, so ~ is expanded with the hub's home directory.
   const abs = (x) => (x.startsWith('~') ? state.home + x.slice(1) : x);
-  let p = abs(path);
-  if (!p.startsWith('/')) p = `${abs(cwd || fx.path || '~').replace(/\/$/, '')}/${p}`;
+  const isAbs = (x) => x.startsWith('/') || /^[a-z]:\//i.test(x);
+  let p = slashes(abs(path));
+  if (!isAbs(p)) p = `${slashes(abs(cwd || fx.path || '~')).replace(/\/$/, '')}/${p}`;
+  // URI paths start with / (Windows paths too: /C:/x).
+  if (!p.startsWith('/')) p = `/${p}`;
+  // A browser on the hub's machine opens the path locally, else through Remote-SSH.
+  if (state.access === 'local') return `vscode://file${encodeURI(p)}`;
   return `vscode://vscode-remote/ssh-remote+${encodeURIComponent(sshHost())}${encodeURI(p)}`;
 }
 

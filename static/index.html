@@ -36,6 +36,11 @@
     <div class="txt"><div class="name">Pull requests</div></div>
     <span id="prs-count" class="age"></span>
   </div>
+  <div id="issues-nav" class="item nav" title="Azure DevOps work items assigned to you (Alt+I)">
+    <svg class="nav-ico" viewBox="0 0 16 16" aria-hidden="true"><rect x="3" y="2.5" width="10" height="11.5" rx="1.2"/><path d="M6 2.5V1.8h4v.7M5.5 6.5h5M5.5 9h5M5.5 11.5h3"/></svg>
+    <div class="txt"><div class="name">Work items</div></div>
+    <span id="issues-count" class="age"></span>
+  </div>
   <div id="ports-nav" class="item nav" title="Open the host's localhost ports in this browser (Alt+O)">
     <svg class="nav-ico" viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="3" width="12" height="10" rx="1.5"/><path d="M5 7.5v2M8 7.5v2M11 7.5v2M6.5 13v-2h3v2"/></svg>
     <div class="txt"><div class="name">Ports</div></div>
@@ -97,11 +102,20 @@
   <div id="prs" class="fullpage" hidden>
     <header>
       <h2>Pull requests</h2>
-      <span id="prs-info"></span>
-      <button id="prs-refresh" class="icon" title="Refresh">⟳</button>
+      <span id="prs-info" class="items-info"></span>
+      <button id="prs-refresh" class="icon items-refresh" title="Refresh">⟳</button>
       <button id="prs-close" class="icon" title="Back to the session (Esc)">×</button>
     </header>
-    <div id="prs-list" tabindex="-1"></div>
+    <div id="prs-list" class="items-list" tabindex="-1"></div>
+  </div>
+  <div id="issues" class="fullpage" hidden>
+    <header>
+      <h2>Work items</h2>
+      <span id="issues-info" class="items-info"></span>
+      <button id="issues-refresh" class="icon items-refresh" title="Refresh">⟳</button>
+      <button id="issues-close" class="icon" title="Back to the session (Esc)">×</button>
+    </header>
+    <div id="issues-list" class="items-list" tabindex="-1"></div>
   </div>
   <div id="ports" class="fullpage" hidden>
     <header>
@@ -173,7 +187,7 @@
       <datalist id="dirs"></datalist>
     </label>
     <label class="row">Name
-      <input id="f-name" placeholder="defaults to directory name" autocomplete="off">
+      <input id="f-name" placeholder="optional: Claude picks one (shells: directory name)" autocomplete="off">
     </label>
     <label class="row claude-only">Conversation
       <select id="f-conv"></select>
