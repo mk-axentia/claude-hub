@@ -24,7 +24,8 @@ usage:
   claude-hub new [claude|shell] [dir]   start a session (default: claude in current dir)
   claude-hub open <file|dir>  show a file in the browser preview (images, PDF, HTML, Markdown,
                               text, JSON, CSV, audio, video) or a directory on the Files page
-  claude-hub code [dir]       open a folder/file in VS Code on the browser's machine (Remote-SSH)
+  claude-hub code [dir]       open a folder/file in VS Code on the browser's machine
+                              (Remote-SSH unless CLAUDE_HUB_ACCESS=local)
   claude-hub copy [file]      show text (file, or stdin) in a popup with a Copy button
   claude-hub hook <event>     internal: called by Claude Code hooks
   claude-hub host <id>        internal (Windows): holds one session's terminal";
@@ -51,6 +52,7 @@ fn main() -> anyhow::Result<()> {
         }
         Some("hook") => hook::run(arg(1).unwrap_or("")),
         Some("url") => {
+            load_env_file();
             // How the laptop reaches the hub: argument, else CLAUDE_HUB_URL, else
             // http://claude.localhost (hub-tunnel.ps1 forwards laptop port 80 to it).
             let token = paths::token()?;
@@ -59,8 +61,8 @@ fn main() -> anyhow::Result<()> {
                 .map(String::from)
                 .or_else(|| std::env::var("CLAUDE_HUB_URL").ok())
                 .unwrap_or_else(|| {
-                    // On Windows the browser runs on this machine: no tunnel, no port-80 forward.
-                    if paths::port() == 1820 && cfg!(unix) { "http://claude.localhost".into() } else { direct.clone() }
+                    // A browser on this machine has no tunnel and no port-80 forward.
+                    if paths::port() == 1820 && !paths::local_browser() { "http://claude.localhost".into() } else { direct.clone() }
                 });
             let base = base.trim_end_matches('/');
             println!("{base}/?token={token}");

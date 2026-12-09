@@ -67,7 +67,8 @@ closing the browser does not affect the sessions; reopen the page and they are t
   the PR page, starts at the current session's directory; clicking a file goes back to
   the session and previews it in its side panel. **VS Code** opens a folder/file on the laptop via Remote-SSH
   (`vscode://vscode-remote/ssh-remote+<host>/path`; host defaults to this machine's
-  hostname, Shift+click the button to change it). `claude-hub code [dir]` asks the
+  hostname, Shift+click the button to change it; with `CLAUDE_HUB_ACCESS=local` it opens
+  the path on this machine instead). `claude-hub code [dir]` asks the
   browser to do the same (asks with a button if the browser blocks the launch). Paste or drop a file (e.g. a
   screenshot) into the page to upload it to `~/.cache/claude-hub/uploads/` and
   insert its path. Claude Code then attaches it like a dropped image.
@@ -117,7 +118,7 @@ claude-hub ls                   list sessions
 claude-hub attach <name|id>     attach in a terminal (e.g. over plain ssh)
 claude-hub new [claude|shell] [dir]
 claude-hub open <file|dir>      show a file in the preview / a folder on the Files page
-claude-hub code [dir]           open in VS Code on the laptop (Remote-SSH)
+claude-hub code [dir]           open in VS Code on the laptop (Remote-SSH, or locally)
 claude-hub copy [file]          pop up text (file or stdin) with a Copy button
 ```
 
@@ -134,6 +135,19 @@ ports (`<port>.<name>.localhost`) need their own cookie, set from the link on th
 stripped before forwarding), and accept requests only from the hub's or other opened
 ports' origins. Do not expose port 1820 on the LAN.
 
+## SSH or local
+
+`CLAUDE_HUB_ACCESS` says where the browser runs:
+
+- `ssh` (default on Linux): on another machine, through the SSH tunnel above. `claude-hub url`
+  prints `http://claude.localhost`, VS Code buttons use Remote-SSH, and Claude sessions are told
+  the user cannot see this host's files directly.
+- `local` (default on Windows): on the hub's own machine. `claude-hub url` prints
+  `http://localhost:1820`, VS Code opens paths locally (`vscode://file/...`).
+
+Everything else (sessions, PR page, ports, previews) works the same either way. Set it in the
+service environment, or in `~/.config/claude-hub/env` (see below).
+
 ## Windows (run on your own PC)
 
 The same hub also runs natively on Windows, for use in a browser on the same machine (no SSH
@@ -147,8 +161,9 @@ tunnel). Differences from Linux:
   directly, with the same hooks.
 - Repos are looked up under `CLAUDE_HUB_ROOTS` (`;`-separated, default your user folder) for the
   new-session suggestions and the PR page's checkouts; the first root is the default folder.
-- VS Code buttons open the folder locally (`vscode://file/...`). `claude-hub attach` is not
-  available; use the browser.
+- `CLAUDE_HUB_ACCESS` defaults to `local`; set it to `ssh` to use the hub from another machine
+  through an SSH tunnel (OpenSSH server on Windows). `claude-hub attach` is not available; use
+  the browser.
 
 Install (Rust needed) and start at logon as the scheduled task `claude-hub`:
 

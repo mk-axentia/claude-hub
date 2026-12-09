@@ -328,6 +328,7 @@ async fn poll(app: App, tx: watch::Sender<Arc<String>>) {
     let host = hostname();
     let home = paths::display(&paths::home());
     let platform = if cfg!(windows) { "windows" } else { "unix" };
+    let access = if paths::local_browser() { "local" } else { "ssh" };
     // Where the new-session dialog starts: the first repo root (never ~ itself, which Claude
     // Code does not remember trust for).
     let default_cwd = std::env::var("CLAUDE_HUB_DEFAULT_CWD").unwrap_or_else(|_| {
@@ -382,7 +383,7 @@ async fn poll(app: App, tx: watch::Sender<Arc<String>>) {
                 save(&p);
             }
             serde_json::json!({
-                "build": build_id(), "host": host, "home": home, "platform": platform, "default_cwd": default_cwd,
+                "build": build_id(), "host": host, "home": home, "platform": platform, "access": access, "default_cwd": default_cwd,
                 "sessions": live, "ended": p.ended, "shown": p.shown,
             })
             .to_string()

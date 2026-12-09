@@ -1104,7 +1104,7 @@ $('#fx-path').addEventListener('keydown', (e) => { if (e.key === 'Enter') showFi
 $('#files').addEventListener('keydown', (e) => {
   if (e.key === 'Backspace' && e.target !== $('#fx-path')) { e.preventDefault(); $('#fx-up').click(); }
 });
-$('#fx-code').onclick = (e) => { if (e.shiftKey && state.platform !== 'windows') askSshHost(); else openInCode(fx.path); };
+$('#fx-code').onclick = (e) => { if (e.shiftKey && state.access !== 'local') askSshHost(); else openInCode(fx.path); };
 $('#pv-code').onclick = () => { const { list, index } = pvh(); const h = list[index]; if (h) openInCode(h.path, h.cwd); };
 
 // ------------------------------------------------------------ open pull requests
@@ -1361,8 +1361,10 @@ function codeUri(path, cwd) {
   const isAbs = (x) => x.startsWith('/') || /^[a-z]:\//i.test(x);
   let p = slashes(abs(path));
   if (!isAbs(p)) p = `${slashes(abs(cwd || fx.path || '~')).replace(/\/$/, '')}/${p}`;
-  // Windows: the hub runs on this machine, so VS Code opens the path locally.
-  if (state.platform === 'windows') return `vscode://file/${encodeURI(p)}`;
+  // URI paths start with / (Windows paths too: /C:/x).
+  if (!p.startsWith('/')) p = `/${p}`;
+  // A browser on the hub's machine opens the path locally, else through Remote-SSH.
+  if (state.access === 'local') return `vscode://file${encodeURI(p)}`;
   return `vscode://vscode-remote/ssh-remote+${encodeURIComponent(sshHost())}${encodeURI(p)}`;
 }
 

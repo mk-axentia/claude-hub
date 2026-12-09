@@ -224,17 +224,6 @@ pub fn now_ms() -> u64 {
         .unwrap_or(0)
 }
 
-/// Added to the system prompt of Claude sessions started by the hub.
-const HUB_PROMPT: &str = "This session runs inside claude-hub: the user views it in a browser \
-(often installed as an app) on this same Windows machine. To show the user a file, run \
-`claude-hub open <path>`: it renders in their preview panel next to this session - images, PDF, \
-HTML, Markdown (rendered), text/code/logs, JSON, CSV/TSV, audio and video. `claude-hub open <dir>` \
-shows a directory on the Files page. When the user asks to open a repo or folder in VS Code, run \
-`claude-hub code <dir>`. Whenever you give the user text to paste somewhere (a command, config, \
-message), also pipe it to `claude-hub copy` (or `claude-hub copy <file>`): it pops up with a Copy \
-button, since copying from the terminal is awkward. Files the user pastes or drops arrive under \
-~/.cache/claude-hub/uploads/.";
-
 pub enum Launch {
     Shell,
     /// `prompt` is appended to the hub's system prompt; `initial` (if any) is sent as the
@@ -265,7 +254,7 @@ pub fn new_session(launch: Launch, name: &str, cwd: &str) -> anyhow::Result<Stri
                 "--settings".to_string(),
                 paths::display(&paths::hooks_settings()),
                 "--append-system-prompt".into(),
-                format!("{HUB_PROMPT}{prompt}"),
+                format!("{}{prompt}", paths::hub_prompt()),
             ];
             if let Some(sid) = resume.filter(|s| !s.is_empty()) {
                 args.extend(["--resume".into(), sid]);

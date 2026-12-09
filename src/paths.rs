@@ -46,6 +46,38 @@ pub fn command(program: &str) -> std::process::Command {
     std::process::Command::new(program)
 }
 
+/// Whether the browser runs on this machine (`CLAUDE_HUB_ACCESS=local`) rather than on another
+/// one that reaches the hub through an SSH tunnel (`ssh`). Default: local on Windows, ssh elsewhere.
+pub fn local_browser() -> bool {
+    match std::env::var("CLAUDE_HUB_ACCESS").as_deref().map(str::trim) {
+        Ok("local") => true,
+        Ok("ssh") => false,
+        _ => cfg!(windows),
+    }
+}
+
+/// Added to the system prompt of Claude sessions started by the hub.
+pub fn hub_prompt() -> String {
+    let (where_, code) = if local_browser() {
+        ("on this same machine", "it opens VS Code on this machine")
+    } else {
+        (
+            "connected over SSH from another machine, so they cannot see files on this host directly",
+            "it opens VS Code on their computer via Remote-SSH",
+        )
+    };
+    format!(
+        "This session runs inside claude-hub: the user views it in a browser (often installed as an \
+app), {where_}. To show the user a file, run `claude-hub open <path>`: it renders in their preview \
+panel next to this session - images, PDF, HTML, Markdown (rendered), text/code/logs, JSON, CSV/TSV, \
+audio and video. `claude-hub open <dir>` shows a directory on the Files page. When the user asks to \
+open a repo or folder in VS Code, run `claude-hub code <dir>`: {code}. Whenever you give the user \
+text to paste somewhere (a command, config, message), also pipe it to `claude-hub copy` (or \
+`claude-hub copy <file>`): it pops up with a Copy button, since copying from the terminal is \
+awkward. Files the user pastes or drops arrive under ~/.cache/claude-hub/uploads/."
+    )
+}
+
 pub fn config_dir() -> PathBuf {
     home().join(".config/claude-hub")
 }
