@@ -86,7 +86,9 @@ closing the browser does not affect the sessions; reopen the page and they are t
   session's links. **↪ name** jumps to a live session that already has the PR in its
   links. GitHub comes from `gh`, Azure DevOps from `az repos pr list --creator/--reviewer
   <az account>` per organisation in `CLAUDE_HUB_ADO_ORGS` (comma-separated names or URLs;
-  default: the `az devops configure` organisation). A source that fails (e.g. expired
+  default: the `az devops configure` organisation). An organisation in another Entra tenant
+  than your az account is read with a token from that tenant (needs `az login --tenant <id>`
+  once). A source that fails (e.g. expired
   PAT) shows its error above the list. Refreshed every 2 min; ⟳ refreshes now.
 - Work items (sidebar, Alt+I): open Azure DevOps work items assigned to you (`az boards query`,
   same organisations as the PR page), grouped by state, with type, iteration and last change.

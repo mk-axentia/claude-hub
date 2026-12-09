@@ -77,6 +77,10 @@ pub fn run(cmd: &mut Command) -> anyhow::Result<Value> {
         let line = err.lines().rev().find(|l| l.contains("ERROR")).or_else(|| err.lines().rev().find(|l| !l.trim().is_empty()));
         anyhow::bail!("{}", line.unwrap_or("failed").trim());
     }
+    // az boards query prints nothing at all when no work item matches.
+    if out.stdout.iter().all(u8::is_ascii_whitespace) {
+        return Ok(Value::Null);
+    }
     Ok(serde_json::from_slice(&out.stdout)?)
 }
 
@@ -151,13 +155,52 @@ fn org_url(org: &str) -> String {
     if org.starts_with("https://") { org.trim_end_matches('/').into() } else { format!("https://dev.azure.com/{org}") }
 }
 
+/// Token to pass as the PAT when `org` belongs to another Entra tenant than the signed-in az
+/// account: az devops only uses the current tenant's credentials and would ask to log in.
+pub fn ado_pat(org: &str) -> anyhow::Result<Option<String>> {
+    let Some(tenant) = org_tenant(org) else {
+        return Ok(None);
+    };
+    let current = run(paths::command("az").args(["account", "show", "--query", "tenantId", "-o", "json"]))?;
+    if current.as_str().unwrap_or_default().eq_ignore_ascii_case(&tenant) {
+        return Ok(None);
+    }
+    let token = run(paths::command("az").args([
+        "account", "get-access-token", "--tenant", &tenant, "--resource", "499b84ac-1321-427f-aa17-267ca6975798",
+        "--query", "accessToken", "-o", "json",
+    ]))
+    .map_err(|e| anyhow::anyhow!("{e} (az login --tenant {tenant})"))?;
+    Ok(token.as_str().map(str::to_string))
+}
+
+/// The organisation's Entra tenant, which Azure DevOps names in a header even without sign-in.
+fn org_tenant(org: &str) -> Option<String> {
+    let out = Command::new("curl").args(["-sSI", "-m", "10", &format!("{org}/_apis/connectionData")]).output().ok()?;
+    String::from_utf8_lossy(&out.stdout).lines().find_map(|l| {
+        let (key, value) = l.split_once(':')?;
+        let value = value.trim();
+        let real = !value.is_empty() && value.chars().any(|c| c != '0' && c != '-');
+        (key.trim().eq_ignore_ascii_case("x-vss-resourcetenant") && real).then(|| value.to_string())
+    })
+}
+
+/// `az` for Azure DevOps calls, signed in with `pat` when there is one (see [`ado_pat`]).
+pub fn az_devops(pat: &Option<String>) -> Command {
+    let mut cmd = paths::command("az");
+    if let Some(pat) = pat {
+        cmd.env("AZURE_DEVOPS_EXT_PAT", pat);
+    }
+    cmd
+}
+
 fn azure(org: &str) -> anyhow::Result<Vec<Pr>> {
     let user = run(paths::command("az").args(["account", "show", "--query", "user.name", "-o", "json"]))?;
     let user = user.as_str().unwrap_or_default().to_lowercase();
+    let pat = ado_pat(org)?;
     let mut seen = HashSet::new();
     let mut out = vec![];
     for (flag, role) in [("--creator", "author"), ("--reviewer", "reviewer")] {
-        let v = run(paths::command("az").args([
+        let v = run(az_devops(&pat).args([
             "repos", "pr", "list", "--org", org, "-p", "", "--detect", "false", "--status", "active",
             flag, &user, "--top", "200", "-o", "json",
         ]))?;
