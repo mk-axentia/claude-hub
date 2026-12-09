@@ -156,7 +156,12 @@ pub fn list() -> Vec<Live> {
             let s = read(&id, "@hub_status");
             (if s.is_empty() { "starting".into() } else { s }, "claude".into())
         };
-        let name = read(&id, "@hub_name");
+        let title = read(&id, "title");
+        let auto = read(&id, "@hub_auto_name") == "1";
+        let name = auto
+            .then(|| crate::hook::name_from_title(&title))
+            .flatten()
+            .unwrap_or_else(|| read(&id, "@hub_name"));
         sessions.push(Live {
             name: if name.is_empty() { id.clone() } else { name },
             kind,
@@ -167,7 +172,7 @@ pub fn list() -> Vec<Live> {
             created: meta.created,
             attached: num(read(&id, "attached")) as u32,
             command,
-            title: read(&id, "title"),
+            title,
             activity: num(read(&id, "activity")),
             reason: read(&id, "@hub_reason"),
             parent: read(&id, "@hub_parent"),
@@ -292,12 +297,16 @@ pub fn new_session(launch: Launch, name: &str, cwd: &str) -> anyhow::Result<Stri
     let d = dir(&id);
     std::fs::create_dir_all(&d)?;
     std::fs::write(d.join("meta.json"), serde_json::to_vec_pretty(&meta)?)?;
-    let name = if name.trim().is_empty() {
+    let auto = name.trim().is_empty();
+    let name = if auto {
         cwd.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| id.clone())
     } else {
         name
     };
     set_option(&id, "@hub_name", &name)?;
+    if auto && kind == "claude" {
+        set_option(&id, "@hub_auto_name", "1")?;
+    }
     set_option(&id, "@hub_kind", kind)?;
     set_option(&id, "@hub_since", &now_ms().to_string())?;
     if let Err(e) = win::spawn_holder(&id) {

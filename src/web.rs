@@ -484,7 +484,12 @@ struct RenameReq {
 
 async fn rename_session(State(app): State<App>, Path(id): Path<String>, Json(req): Json<RenameReq>) -> Response {
     let name: String = req.name.chars().filter(|c| !c.is_control()).take(60).collect();
-    let res = tokio::task::spawn_blocking(move || tmux::set_option(&id, "@hub_name", name.trim())).await;
+    // A name picked by hand replaces the one Claude picks.
+    let res = tokio::task::spawn_blocking(move || {
+        tmux::set_option(&id, "@hub_name", name.trim())?;
+        tmux::set_option(&id, "@hub_auto_name", "0")
+    })
+    .await;
     app.kick.notify_one();
     match res {
         Ok(Ok(())) => StatusCode::NO_CONTENT.into_response(),

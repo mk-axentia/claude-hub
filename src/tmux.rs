@@ -129,6 +129,7 @@ const FIELDS: &[&str] = &[
     "@hub_reason",
     "@hub_parent",
     "@hub_links",
+    "@hub_auto_name",
 ];
 
 pub fn list() -> Vec<Live> {
@@ -162,9 +163,13 @@ pub fn list() -> Vec<Live> {
             } else {
                 f[3].to_string()
             };
+            let name = (f[15] == "1")
+                .then(|| crate::hook::name_from_title(f[10]))
+                .flatten()
+                .unwrap_or_else(|| if f[1].is_empty() { f[0] } else { f[1] }.into());
             Some(Live {
                 id: f[0].into(),
-                name: if f[1].is_empty() { f[0] } else { f[1] }.into(),
+                name,
                 kind,
                 status,
                 since: num(f[4]),
@@ -287,7 +292,8 @@ pub fn new_session(launch: Launch, name: &str, cwd: &str) -> anyhow::Result<Stri
     args.extend(program);
     let refs: Vec<&str> = args.iter().map(String::as_str).collect();
     run(&refs)?;
-    let name = if name.trim().is_empty() {
+    let auto = name.trim().is_empty();
+    let name = if auto {
         cwd.file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_else(|| id.clone())
@@ -295,6 +301,9 @@ pub fn new_session(launch: Launch, name: &str, cwd: &str) -> anyhow::Result<Stri
         name
     };
     set_option(&id, "@hub_name", &name)?;
+    if auto && kind == "claude" {
+        set_option(&id, "@hub_auto_name", "1")?;
+    }
     set_option(&id, "@hub_kind", kind)?;
     set_option(&id, "@hub_since", &now_ms().to_string())?;
     Ok(id)
