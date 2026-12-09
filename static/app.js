@@ -235,6 +235,7 @@ function render() {
   document.title = `${waiting ? `(${waiting}) ` : ''}${current ? (state.sessions.find((s) => s.id === current)?.name + ' · ') : ''}${state.host || 'hub'}`;
   $('#empty').hidden = !!current || !!page;
   $('#prs-nav').classList.toggle('active', page === 'prs');
+  $('#issues-nav').classList.toggle('active', page === 'issues');
   $('#files-nav').classList.toggle('active', page === 'files');
   $('#ports-nav').classList.toggle('active', page === 'ports');
 }
@@ -465,6 +466,7 @@ const SHORTCUTS = [
   ['Panels', [
     ['Alt+F', 'Toggle the Files page'],
     ['Alt+P', 'Toggle your open pull requests'],
+    ['Alt+I', 'Toggle your Azure DevOps work items'],
     ['Alt+O', 'Toggle the Ports page'],
     ['Alt+←', 'Close the side panel'],
     ['Esc', 'Close preview (when focused) or page'],
@@ -586,6 +588,7 @@ function globalShortcut(e) {
   if (e.code === 'KeyT') { openDialog('shell'); return true; }
   if (e.code === 'KeyF') { toggleFiles(); return true; }
   if (e.code === 'KeyP') { togglePrs(); return true; }
+  if (e.code === 'KeyI') { toggleIssues(); return true; }
   if (e.code === 'KeyO') { togglePorts(); return true; }
   if (e.code === 'KeyJ') {
     const next = nextPending(current);
@@ -1038,28 +1041,30 @@ function copyList(id) {
   return box;
 }
 
-/** Kind of a session link: 'pr' or 'artifact'. */
+/** Kind of a session link: 'pr', 'issue' (Azure DevOps work item) or 'artifact'. */
 function linkKind(url) {
-  return /^https:\/\/claude\.ai\//.test(url) ? 'artifact' : 'pr';
+  if (/^https:\/\/claude\.ai\//.test(url)) return 'artifact';
+  return /\/_workitems\/edit\/\d+/.test(url) ? 'issue' : 'pr';
 }
 
-const LINK_ICON = { pr: '🔀', artifact: '✦' };
+const LINK_ICON = { pr: '🔀', issue: '📋', artifact: '✦' };
+const LINK_NAMES = { pr: 'Pull requests worked on', issue: 'Work items worked on', artifact: 'Artifacts published' };
 
 /** PRs and artifacts worked on in the current session, newest first, under it in the sidebar. */
 function linkList(links) {
   return el('div', { class: 'shown-side links' }, ...[...links].reverse().map(({ url, title }) => {
     const kind = linkKind(url);
-    const label = kind === 'pr' ? prLabel(url) : title || 'artifact';
+    const label = kind === 'pr' ? prLabel(url) : kind === 'issue' ? `${url.split('/').pop()} ${title}` : title || 'artifact';
     return el('a', { class: 'sf', href: url, target: '_blank', rel: 'noopener', title: title ? `${title}\n${url}` : url },
       `${LINK_ICON[kind]} ${label}`);
   }));
 }
 
-/** " 🔀2 ✦1" badges for a session that is not on screen. */
+/** " 🔀2 📋1 ✦1" badges for a session that is not on screen. */
 function linkCounts(links = []) {
-  return ['pr', 'artifact'].map((kind) => {
+  return ['pr', 'issue', 'artifact'].map((kind) => {
     const n = links.filter((l) => linkKind(l.url) === kind).length;
-    return n ? el('span', { class: 'clip', title: kind === 'pr' ? 'Pull requests worked on' : 'Artifacts published' }, ` ${LINK_ICON[kind]}${n}`) : '';
+    return n ? el('span', { class: 'clip', title: LINK_NAMES[kind] }, ` ${LINK_ICON[kind]}${n}`) : '';
   });
 }
 
@@ -1175,7 +1180,7 @@ $('#pv-code').onclick = () => { const { list, index } = pvh(); const h = list[in
 
 const prs = { data: null, at: 0, loading: null };
 const PR_STALE_MS = 2 * 60 * 1000;
-let page = null; // 'prs' / 'files' / 'ports' while a full-screen page covers the terminal
+let page = null; // 'prs' / 'issues' / 'files' / 'ports' while a full-screen page covers the terminal
 
 function togglePrs() {
   if (page === 'prs') closePage(); else showPrs();
@@ -1193,12 +1198,13 @@ function showPrs(refresh) {
   if (refresh || !prs.data || Date.now() - prs.at > PR_STALE_MS) loadPrs();
 }
 
-/** Cover the terminal with full-screen page `name` ('prs', 'files' or 'ports'). */
+/** Cover the terminal with full-screen page `name` ('prs', 'issues', 'files' or 'ports'). */
 function openPage(name) {
   if (page === name) return;
   page = name;
   document.body.classList.add('page');
   $('#prs').hidden = name !== 'prs';
+  $('#issues').hidden = name !== 'issues';
   $('#files').hidden = name !== 'files';
   $('#ports').hidden = name !== 'ports';
   if (window.matchMedia('(max-width: 760px)').matches) document.body.classList.add('side-hidden');
@@ -1210,6 +1216,7 @@ function closePage() {
   page = null;
   document.body.classList.remove('page');
   $('#prs').hidden = true;
+  $('#issues').hidden = true;
   $('#files').hidden = true;
   $('#ports').hidden = true;
   fitCurrent();
@@ -1321,6 +1328,99 @@ function drawPrs() {
   };
   section('Mine', mine);
   section('To review', review, pending ? ` · ${pending} waiting for you` : '');
+}
+
+// ------------------------------------------------------------ Azure DevOps work items
+
+const issues = { data: null, at: 0, loading: null };
+
+function toggleIssues() {
+  if (page === 'issues') closePage(); else showIssues();
+}
+$('#issues-nav').onclick = () => showIssues();
+$('#issues-refresh').onclick = () => showIssues(true);
+$('#issues-close').onclick = () => closePage();
+
+/** Full-screen page of the open Azure DevOps work items assigned to the user. */
+function showIssues(refresh) {
+  openPage('issues');
+  $('#issues-list').focus();
+  if (issues.data) drawIssues();
+  else $('#issues-list').replaceChildren(el('div', { class: 'msg' }, 'Loading…'));
+  if (refresh || !issues.data || Date.now() - issues.at > PR_STALE_MS) loadIssues();
+}
+
+async function loadIssues() {
+  $('#issues-refresh').classList.add('spin');
+  issues.loading ||= fetch('/api/issues').then(async (r) => {
+    if (!r.ok) throw new Error(await r.text());
+    issues.data = await r.json();
+    issues.at = Date.now();
+  }).catch((err) => { issues.data ||= { issues: [], errors: [] }; issues.data.errors = [err.message]; })
+    .finally(() => { issues.loading = null; });
+  await issues.loading;
+  $('#issues-refresh').classList.remove('spin');
+  const n = issues.data.issues.length;
+  $('#issues-count').replaceChildren(n ? el('span', { title: 'Open work items assigned to you' }, String(n)) : '');
+  if (page === 'issues') drawIssues();
+}
+loadIssues();
+setInterval(() => { if (Date.now() - issues.at > PR_STALE_MS) loadIssues(); }, PR_STALE_MS);
+
+/** Live Claude sessions about the work item (newest first). */
+function issueSessions(i) {
+  const key = `/_workitems/edit/${i.id}`;
+  return state.sessions.filter((s) => s.kind === 'claude' && s.links?.some((l) => l.url.includes(key) && l.url.startsWith(i.org))).reverse();
+}
+
+async function issueClaude(i, btn) {
+  btn.disabled = true;
+  btn.textContent = 'Starting…';
+  try {
+    const { id } = await api('POST', '/api/issues/session', i);
+    await waitFor(id);
+    select(id);
+  } catch (err) {
+    toast(err.message, true);
+    btn.disabled = false;
+    btn.textContent = 'Claude';
+  }
+}
+
+// Section order on the page; other states follow in the order they first appear.
+const ISSUE_STATES = ['Doing', 'Active', 'In Progress', 'Committed', 'Review', 'Blocked', 'To Do', 'Defining', 'Approved', 'New', 'Proposed'];
+
+function issueRow(i) {
+  const sessions = issueSessions(i);
+  const claudeBtn = el('button', { class: 'go new', title: 'New Claude session with this work item in its context' }, 'Claude');
+  claudeBtn.onclick = (e) => { e.preventDefault(); e.stopPropagation(); issueClaude(i, claudeBtn); };
+  return el('div', { class: 'pr' },
+    el('span', { class: 'num' }, String(i.id)),
+    el('a', { class: 'ti', href: i.url, target: '_blank', rel: 'noopener', title: `${i.kind}: ${i.title}\n${i.project}${i.iteration ? ` · ${i.iteration}` : ''}\n${i.url}` }, i.title),
+    el('span', { class: 'tag' }, i.kind),
+    i.iteration ? el('span', { class: 'by' }, i.iteration) : null,
+    el('span', { class: 'meta', title: 'last changed' }, age(Date.parse(i.at))),
+    ...sessions.slice(0, 2).map((s) => el('button', { class: 'go jump', title: `Go to session ${s.name}`, onclick: () => select(s.id) }, `↪ ${s.name}`)),
+    claudeBtn);
+}
+
+function drawIssues() {
+  const { issues: items, errors } = issues.data;
+  $('#issues-info').textContent = `${age(issues.at) === 'now' ? 'updated just now' : `updated ${age(issues.at)} ago`}`;
+  const list = $('#issues-list');
+  list.replaceChildren(...errors.map((e) => el('div', { class: 'err' }, e)));
+  if (!items.length) { list.append(el('div', { class: 'msg' }, errors.length ? '' : 'No open work items assigned to you.')); return; }
+  const byState = new Map(ISSUE_STATES.map((s) => [s, []]));
+  for (const i of items) {
+    if (!byState.has(i.state)) byState.set(i.state, []);
+    byState.get(i.state).push(i);
+  }
+  const cls = (s) => (s === 'Blocked' ? 'state-blocked' : ISSUE_STATES.indexOf(s) >= 0 && ISSUE_STATES.indexOf(s) < 5 ? 'state-active' : '');
+  for (const [st, group] of byState) {
+    if (!group.length) continue;
+    list.append(el('h3', {}, el('span', { class: `tag ${cls(st)}` }, st), el('span', { class: 'cnt' }, ` ${group.length}`)));
+    for (const i of group) list.append(issueRow(i));
+  }
 }
 
 // ------------------------------------------------------------ ports

@@ -88,6 +88,10 @@ closing the browser does not affect the sessions; reopen the page and they are t
   <az account>` per organisation in `CLAUDE_HUB_ADO_ORGS` (comma-separated names or URLs;
   default: the `az devops configure` organisation). A source that fails (e.g. expired
   PAT) shows its error above the list. Refreshed every 2 min; ⟳ refreshes now.
+- Work items (sidebar, Alt+I): open Azure DevOps work items assigned to you (`az boards query`,
+  same organisations as the PR page), grouped by state, with type, iteration and last change.
+  States such as Closed, Done, Resolved and Rejected are left out. **Claude** starts a session
+  with the work item in its system prompt and its link under the session in the sidebar (📋).
 - **Ports** (Alt+O, sidebar bottom): the host's TCP listeners on loopback/all
   interfaces (`ss -ltnp`), those started from a hub session first (by process tree,
   or the inherited `HUB_ID` for detached background servers) with **↪ name** to the

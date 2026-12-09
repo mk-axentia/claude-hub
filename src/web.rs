@@ -1,7 +1,7 @@
 //! HTTP + WebSocket server. Binds to localhost only; reach it through an SSH tunnel
 //! (Linux) or open it directly on the same machine (Windows).
 
-use crate::{history, paths, ports, prs, tmux, view};
+use crate::{history, issues, paths, ports, prs, tmux, view};
 use axum::{
     Json, Router,
     extract::{
@@ -127,6 +127,8 @@ pub async fn serve() -> anyhow::Result<()> {
         .route("/api/view", get(view_file))
         .route("/api/prs", get(pull_requests))
         .route("/api/prs/session", post(pr_session))
+        .route("/api/issues", get(work_items))
+        .route("/api/issues/session", post(issue_session))
         .route("/api/ports", get(list_ports))
         .route("/manifest.webmanifest", get(|| async { asset("manifest.webmanifest") }))
         .route("/sw.js", get(|| async { asset("sw.js") }))
@@ -903,6 +905,34 @@ async fn pr_session(State(app): State<App>, Json(req): Json<PrSessionReq>) -> Re
         let what = if review { "review " } else { "" };
         let id = tmux::new_session(launch, &format!("{what}{short} {mark}{}", pr.number), &cwd.to_string_lossy())?;
         crate::hook::attach(&id, vec![pr.url.clone()], &pr.title)?;
+        anyhow::Ok(id)
+    })
+    .await;
+    app.kick.notify_one();
+    match res {
+        Ok(Ok(id)) => Json(serde_json::json!({ "id": id })).into_response(),
+        Ok(Err(e)) => err(e),
+        Err(e) => err(e.into()),
+    }
+}
+
+// ---------------------------------------------------------------- work items
+
+async fn work_items() -> Response {
+    match tokio::task::spawn_blocking(issues::list).await {
+        Ok(list) => Json(list).into_response(),
+        Err(e) => err(e.into()),
+    }
+}
+
+/// Start a Claude session about one work item, with it in the system prompt and the session's links.
+async fn issue_session(State(app): State<App>, Json(issue): Json<issues::Issue>) -> Response {
+    let res = tokio::task::spawn_blocking(move || {
+        let hub = paths::home().join("hub");
+        let cwd = if hub.is_dir() { hub } else { paths::roots().remove(0) };
+        let launch = tmux::Launch::Claude { resume: None, cont: false, prompt: issues::session_prompt(&issue), initial: String::new() };
+        let id = tmux::new_session(launch, &issues::session_name(&issue), &cwd.to_string_lossy())?;
+        crate::hook::attach(&id, vec![issue.url.clone()], &issue.title)?;
         anyhow::Ok(id)
     })
     .await;

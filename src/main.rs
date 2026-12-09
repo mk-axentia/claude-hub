@@ -1,5 +1,6 @@
 mod history;
 mod hook;
+mod issues;
 mod paths;
 mod ports;
 mod prs;

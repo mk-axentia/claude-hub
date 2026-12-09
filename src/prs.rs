@@ -70,7 +70,7 @@ pub fn list() -> Listing {
     out
 }
 
-fn run(cmd: &mut Command) -> anyhow::Result<Value> {
+pub fn run(cmd: &mut Command) -> anyhow::Result<Value> {
     let out = cmd.output()?;
     if !out.status.success() {
         let err = String::from_utf8_lossy(&out.stderr);
@@ -136,7 +136,7 @@ fn github() -> anyhow::Result<Vec<Pr>> {
     Ok(out)
 }
 
-fn ado_orgs() -> Vec<String> {
+pub fn ado_orgs() -> Vec<String> {
     let orgs = std::env::var("CLAUDE_HUB_ADO_ORGS").unwrap_or_default();
     let mut list: Vec<String> = orgs.split(',').map(str::trim).filter(|o| !o.is_empty()).map(org_url).collect();
     if list.is_empty() {
