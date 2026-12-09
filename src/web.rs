@@ -1,7 +1,7 @@
 //! HTTP + WebSocket server. Binds to localhost only; reach it through an SSH tunnel
 //! (Linux) or open it directly on the same machine (Windows).
 
-use crate::{forwards, history, issues, paths, ports, prs, tmux, view};
+use crate::{forwards, history, issues, paths, peers, ports, prs, tmux, view};
 use axum::{
     Json, Router,
     extract::{
@@ -44,6 +44,7 @@ struct App {
     persisted: Arc<Mutex<Persisted>>,
     kick: Arc<tokio::sync::Notify>,
     opens: tokio::sync::broadcast::Sender<String>,
+    peers: peers::Peers,
 }
 
 #[derive(Serialize, Deserialize, Default, Clone, PartialEq)]
@@ -98,13 +99,16 @@ pub async fn serve() -> anyhow::Result<()> {
         .and_then(|s| serde_json::from_str(&s).ok())
         .unwrap_or_default();
     let (tx, rx) = watch::channel(Arc::new(String::new()));
+    let kick = Arc::new(tokio::sync::Notify::new());
+    let opens = tokio::sync::broadcast::channel(16).0;
     let app = App {
         token: Arc::new(token),
         proxy_key: Arc::new(paths::proxy_key()?),
         state: rx,
         persisted: Arc::new(Mutex::new(persisted)),
-        kick: Arc::new(tokio::sync::Notify::new()),
-        opens: tokio::sync::broadcast::channel(16).0,
+        peers: peers::Peers::start(kick.clone(), opens.clone()),
+        kick,
+        opens,
     };
     tokio::spawn(poll(app.clone(), tx));
 
@@ -134,6 +138,7 @@ pub async fn serve() -> anyhow::Result<()> {
         .route("/api/forwards", post(add_forward))
         .route("/api/forwards/{port}", delete(remove_forward))
         .route("/api/forwards/sync", post(sync_forwards))
+        .route("/api/peers", post(register_peer))
         .route("/manifest.webmanifest", get(|| async { asset("manifest.webmanifest") }))
         .route("/sw.js", get(|| async { asset("sw.js") }))
         .route(
@@ -224,7 +229,10 @@ async fn auth(State(app): State<App>, req: Request, next: Next) -> Response {
         .and_then(|v| v.strip_prefix("Bearer "))
         .map(String::from);
     if cookie_token(headers).or(bearer).is_some_and(|t| eq_ct(&t, &app.token)) {
-        return next.run(req).await;
+        return match app.peers.route(req).await {
+            Ok(resp) => resp,
+            Err(req) => next.run(req).await,
+        };
     }
     if req.uri().path() == "/" {
         return (
@@ -409,11 +417,12 @@ async fn poll(app: App, tx: watch::Sender<Arc<String>>) {
             if *p != before {
                 save(&p);
             }
-            serde_json::json!({
+            let mut state = serde_json::json!({
                 "build": build_id(), "host": host, "home": home, "platform": platform, "access": access, "default_cwd": default_cwd,
                 "sessions": live, "ended": p.ended, "shown": p.shown, "copies": p.copies,
-            })
-            .to_string()
+            });
+            app.peers.merge(&mut state);
+            state.to_string()
         };
         if **tx.borrow() != json {
             tx.send_replace(Arc::new(json));
@@ -1014,4 +1023,21 @@ async fn remove_forward(Path(port): Path<u16>) -> StatusCode {
 /// Polled by the laptop's tunnel script with the hub token (Bearer); plain text both ways.
 async fn sync_forwards(body: String) -> String {
     forwards::sync(&body)
+}
+
+// ---------------------------------------------------------------- peers
+
+#[derive(Deserialize)]
+struct PeerReq {
+    name: String,
+    #[serde(flatten)]
+    config: peers::Config,
+}
+
+/// Show another hub's sessions here (see `peers`). Called by the laptop's tunnel script.
+async fn register_peer(State(app): State<App>, Json(req): Json<PeerReq>) -> Response {
+    match app.peers.register(&req.name, req.config) {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(e) => err(e),
+    }
 }

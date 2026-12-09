@@ -188,6 +188,32 @@ environment variables go in `~/.config/claude-hub/env`, one `KEY=value` per line
 On the PR page, **Review** starts a Claude session that runs `/code-review` on the PR in its
 local checkout. It does not pass `--comment`, so nothing is posted to the PR.
 
+## Several machines in one hub
+
+One hub (the *front*, e.g. kallerx) can also show the sessions of other hubs (*peers*: the
+laptop's Windows hub, a hub in WSL). Peer sessions are listed with a machine tag (e.g.
+`laptop`), and status, notifications, Auto-next, Alt+J, previews, Files, uploads, copy popups and
+VS Code buttons work on them as on local ones. The new-session dialog gets a **Machine** choice
+(default: the current session's). PRs, work items and Ports stay the front's own.
+
+- The front follows each peer's event stream and merges its state, with session ids
+  `<peer>:<id>`. Requests for such a session, or with `?hub=<peer>`, are forwarded to the peer
+  with the peer's token (src/peers.rs). The browser only ever talks to the front.
+- Peers are reached on the front's loopback, through a reverse forward from the laptop's
+  tunnel script, and are kept in `~/.config/claude-hub/peers.json` (mode 600, holds their
+  tokens) on the front. `POST /api/peers {name, port, token}` adds or updates one; the
+  tunnel scripts call it. While a peer is unreachable its sessions are hidden and it is listed
+  as offline in the sidebar; they come back when it reconnects (the sessions keep running there).
+- Setup: run the peer hub on a port other than 1820 (the tunnel's), e.g. `CLAUDE_HUB_PORT=1830`
+  in `~/.config/claude-hub/env` on Windows and 1831 in WSL. Then add it to the tunnel:
+  - Windows: `hub-tunnel.ps1 -Peer laptop:1830` (also in the autostart shortcut).
+  - WSL with mirrored networking, next to the Windows tunnel:
+    `CLAUDE_HUB_PEER=wsl:1831 CLAUDE_HUB_PEER_ONLY=1 deploy/hub-tunnel.sh`.
+  The same port number is used on the front (it must be free there).
+- Security: the front holds the peers' tokens, so whoever can use the front can use the peers too
+  (a full shell on the laptop). Remove a peer by deleting it from `peers.json` and restarting
+  the front.
+
 ## Development
 
 ```

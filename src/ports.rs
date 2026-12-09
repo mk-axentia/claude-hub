@@ -283,7 +283,7 @@ pub fn encode(s: &str) -> String {
         .collect()
 }
 
-fn percent_decode(s: &str) -> String {
+pub fn percent_decode(s: &str) -> String {
     let b = s.as_bytes();
     let mut out = Vec::with_capacity(b.len());
     let mut i = 0;
@@ -347,15 +347,7 @@ fn upstream_origin(public: &str, hub_port: &str) -> Option<String> {
 
 async fn forward(mut req: Request, port: u16, host: &str) -> anyhow::Result<Response> {
     let hub_port = hub_port_of(host).to_string();
-    let upgrade = is_upgrade(req.headers());
-    let client_upgrade = upgrade.then(|| hyper::upgrade::on(&mut req));
-
     let h = req.headers_mut();
-    if !upgrade {
-        for name in HOP {
-            h.remove(*name);
-        }
-    }
     let cookies: Vec<String> = h
         .get_all(header::COOKIE)
         .iter()
@@ -392,6 +384,33 @@ async fn forward(mut req: Request, port: u16, host: &str) -> anyhow::Result<Resp
             return Err(e);
         }
     };
+    let mut resp = relay(req, io).await?;
+
+    if let Some(loc) = resp.headers().get(header::LOCATION).and_then(|v| v.to_str().ok()) {
+        let public = format!("http://{host}");
+        let rewritten = ["http://localhost", "https://localhost", "http://127.0.0.1", "https://127.0.0.1"]
+            .iter()
+            .find_map(|p| {
+                let rest = loc.strip_prefix(&format!("{p}:{port}"))?;
+                (rest.is_empty() || rest.starts_with('/') || rest.starts_with('?')).then(|| format!("{public}{rest}"))
+            });
+        if let Some(r) = rewritten {
+            resp.headers_mut().insert(header::LOCATION, HeaderValue::from_str(&r)?);
+        }
+    }
+    Ok(resp)
+}
+
+/// Send `req` over `io` as HTTP/1.1 and return the response. Websocket upgrades are spliced
+/// through once both sides have switched protocols.
+pub async fn relay(mut req: Request, io: impl AsyncRead + AsyncWrite + Unpin + Send + 'static) -> anyhow::Result<Response> {
+    let upgrade = is_upgrade(req.headers());
+    let client_upgrade = upgrade.then(|| hyper::upgrade::on(&mut req));
+    if !upgrade {
+        for name in HOP {
+            req.headers_mut().remove(*name);
+        }
+    }
     let (mut sender, conn) = hyper::client::conn::http1::handshake(TokioIo::new(io)).await?;
     tokio::spawn(async move {
         let _ = conn.with_upgrades().await;
@@ -414,18 +433,6 @@ async fn forward(mut req: Request, port: u16, host: &str) -> anyhow::Result<Resp
     let (mut parts, body) = resp.into_parts();
     for name in HOP {
         parts.headers.remove(*name);
-    }
-    if let Some(loc) = parts.headers.get(header::LOCATION).and_then(|v| v.to_str().ok()) {
-        let public = format!("http://{host}");
-        let rewritten = ["http://localhost", "https://localhost", "http://127.0.0.1", "https://127.0.0.1"]
-            .iter()
-            .find_map(|p| {
-                let rest = loc.strip_prefix(&format!("{p}:{port}"))?;
-                (rest.is_empty() || rest.starts_with('/') || rest.starts_with('?')).then(|| format!("{public}{rest}"))
-            });
-        if let Some(r) = rewritten {
-            parts.headers.insert(header::LOCATION, HeaderValue::from_str(&r)?);
-        }
     }
     Ok(Response::from_parts(parts, Body::new(body)))
 }

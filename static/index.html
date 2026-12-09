@@ -85,6 +85,7 @@
   <div id="files" class="fullpage" hidden>
     <header>
       <h2>Files</h2>
+      <span id="fx-hub" class="hubtag" title="Files on this machine" hidden></span>
       <button id="fx-up" class="icon" title="Parent folder (Backspace)">↑ <span class="key">⌫</span></button>
       <input id="fx-path" spellcheck="false" autocomplete="off" title="Type a path and press Enter">
       <button id="fx-hidden" class="icon" title="Show hidden files">.*</button>
@@ -189,6 +190,9 @@
       <label><input type="radio" name="kind" value="claude" checked> Claude</label>
       <label><input type="radio" name="kind" value="shell"> Shell</label>
     </div>
+    <label class="row" id="f-hub-row" hidden>Machine
+      <select id="f-hub"></select>
+    </label>
     <label class="row">Directory
       <input id="f-cwd" list="dirs" autocomplete="off" spellcheck="false">
       <datalist id="dirs"></datalist>
