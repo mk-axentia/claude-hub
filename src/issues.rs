@@ -1,7 +1,7 @@
 //! Open Azure DevOps work items assigned to the user (`az boards query`), and starting a Claude
 //! session that has one of them in its context. Organisations as on the PR page.
 
-use crate::{paths, prs};
+use crate::prs;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -59,7 +59,7 @@ fn query(org: &str) -> anyhow::Result<Vec<Issue>> {
          [System.IterationPath],[System.ChangedDate] FROM workitems \
          WHERE [System.AssignedTo] = @Me AND [System.State] NOT IN ({DONE_STATES})"
     );
-    let mut cmd = paths::command("az");
+    let mut cmd = prs::az_devops(&prs::ado_pat(org)?);
     cmd.args(["boards", "query", "--org", org, "--detect", "false", "--wiql", &wiql, "-o", "json"]);
     let v = prs::run(&mut cmd)?;
     Ok(v.as_array()
