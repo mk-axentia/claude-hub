@@ -567,7 +567,9 @@ fn run_holder(id: &str, meta: &Meta) -> anyhow::Result<()> {
                 if rd.read_line(&mut line).is_err() || line.trim_end() != token {
                     continue;
                 }
+                // On Windows a cloned socket keeps its own copy of the timeout, so clear both.
                 let _ = conn.set_read_timeout(None);
+                let _ = rd.get_ref().set_read_timeout(None);
                 let _ = conn.set_write_timeout(Some(Duration::from_secs(3)));
                 let _ = conn.set_nodelay(true);
                 {
