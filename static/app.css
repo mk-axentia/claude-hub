@@ -164,10 +164,15 @@ body.resizing iframe { pointer-events: none; }
 .pv-body iframe.doc { background: var(--bg); }
 #fx-path { flex: 1; max-width: 900px; min-width: 0; font: 12px ui-monospace, "Cascadia Mono", Consolas, monospace; padding: 4px 6px;
   background: var(--bg); color: var(--fg); border: 1px solid var(--line); border-radius: 6px; }
+.search { flex: 0 1 300px; min-width: 120px; font: inherit; font-size: 13px; padding: 5px 9px;
+  background: var(--bg); color: var(--fg); border: 1px solid var(--line); border-radius: 6px; outline: none; }
+.search:focus { border-color: var(--accent); }
 #fx-hidden.on { color: var(--accent); }
 #fx-code { padding: 3px 8px; font-size: 12px; white-space: nowrap; }
 #fx-split { flex: 1; min-height: 0; display: flex; }
-#fx-list { flex: none; width: clamp(240px, 30%, 460px); overflow-y: auto; padding: 6px 8px 16px; outline: none; border-right: 1px solid var(--line); }
+#fx-left { flex: none; width: clamp(240px, 30%, 460px); display: flex; flex-direction: column; border-right: 1px solid var(--line); }
+#fx-left .search { flex: none; margin: 8px 8px 2px; }
+#fx-list { flex: 1; min-height: 0; overflow-y: auto; padding: 6px 8px 16px; outline: none; }
 #fx-pv { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 #fx-pv > header { display: flex; align-items: center; gap: 6px; padding: 6px 12px; border-bottom: 1px solid var(--line); min-height: 34px; }
 #fx-pv[data-empty] > header > :not(#fx-name) { display: none; }
@@ -176,7 +181,7 @@ body.resizing iframe { pointer-events: none; }
 #fx-tab { color: var(--dim); text-decoration: none; padding: 0 6px; }
 @media (max-width: 760px) {
   #fx-split { flex-direction: column; }
-  #fx-list { width: auto; height: 40%; flex: none; border-right: 0; border-bottom: 1px solid var(--line); }
+  #fx-left { width: auto; height: 40%; flex: none; border-right: 0; border-bottom: 1px solid var(--line); }
 }
 #fx-list .row-f { display: flex; align-items: center; gap: 8px; padding: 3px 10px; cursor: pointer;
   font: 12.5px ui-monospace, "Cascadia Mono", Consolas, monospace; }
