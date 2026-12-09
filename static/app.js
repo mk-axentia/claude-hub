@@ -449,7 +449,11 @@ async function toggleShell() {
 }
 
 window.addEventListener('focus', () => {
-  if (current) { unseen.delete(current); render(); terms.get(current)?.term.focus(); }
+  if (!current) return;
+  unseen.delete(current);
+  render();
+  // A full-screen page keeps the keys; the terminal under it is hidden.
+  if (!page) terms.get(current)?.term.focus();
 });
 document.addEventListener('visibilitychange', () => {
   if (!document.hidden && current) { unseen.delete(current); render(); }
