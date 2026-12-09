@@ -495,6 +495,7 @@ const SHORTCUTS = [
     ['Alt+F', 'Toggle the Files page'],
     ['Alt+P', 'Toggle your open pull requests'],
     ['Alt+I', 'Toggle your Azure DevOps work items'],
+    ['Alt+C / Alt+R / Alt+→', 'PR / work item page: Claude, Review, linked session for the selected row'],
     ['Alt+O', 'Toggle the Ports page'],
     ['Alt+←', 'Close the side panel'],
     ['Esc', 'Close preview (when focused) or page'],
@@ -1419,9 +1420,9 @@ function prRow(p) {
   const c = CHECKS[p.checks];
   const sessions = prSessions(p.url);
   const mark = p.source === 'github' ? '#' : '!';
-  const claudeBtn = el('button', { class: 'go new claude', title: 'New Claude session with this PR in its context, in its local checkout (C)' }, 'Claude', el('span', { class: 'key' }, 'C'));
+  const claudeBtn = el('button', { class: 'go new claude', title: 'New Claude session with this PR in its context, in its local checkout (Alt+C)' }, 'Claude', el('span', { class: 'key' }, 'Alt+C'));
   claudeBtn.onclick = (e) => { e.preventDefault(); e.stopPropagation(); prClaude(p, claudeBtn); };
-  const reviewBtn = el('button', { class: 'go new review', title: 'New Claude session that runs /code-review on this PR (nothing is posted) (R)' }, 'Review', el('span', { class: 'key' }, 'R'));
+  const reviewBtn = el('button', { class: 'go new review', title: 'New Claude session that runs /code-review on this PR (nothing is posted) (Alt+R)' }, 'Review', el('span', { class: 'key' }, 'Alt+R'));
   reviewBtn.onclick = (e) => { e.preventDefault(); e.stopPropagation(); prClaude(p, reviewBtn, true); };
   return el('div', { class: `pr${p.draft ? ' draft' : ''}`, 'data-key': p.url },
     el('span', { class: 'num' }, `${mark}${p.number}`),
@@ -1433,7 +1434,7 @@ function prRow(p) {
     el('span', { class: `st ck-${p.checks}`, title: c?.[1] || '' }, c?.[0] || ''),
     el('span', { class: `st rv-${p.review}`, title: r?.[1] || '' }, r?.[0] || ''),
     el('span', { class: 'meta', title: p.source === 'github' ? 'last updated' : 'opened' }, age(Date.parse(p.at))),
-    ...sessions.slice(0, 2).map((s) => el('button', { class: 'go jump', title: `Go to session ${s.name} (→)`, onclick: () => select(s.id) }, `↪ ${s.name}`, el('span', { class: 'key' }, '→'))),
+    ...sessions.slice(0, 2).map((s) => el('button', { class: 'go jump', title: `Go to session ${s.name} (Alt+→)`, onclick: () => select(s.id) }, `↪ ${s.name}`, el('span', { class: 'key' }, 'Alt+→'))),
     reviewBtn,
     claudeBtn);
 }
@@ -1539,7 +1540,7 @@ const ISSUE_STATES = ['Doing', 'Active', 'In Progress', 'Committed', 'Review', '
 
 function issueRow(i) {
   const sessions = issueSessions(i);
-  const claudeBtn = el('button', { class: 'go new claude', title: 'New Claude session with this work item in its context (C)' }, 'Claude', el('span', { class: 'key' }, 'C'));
+  const claudeBtn = el('button', { class: 'go new claude', title: 'New Claude session with this work item in its context (Alt+C)' }, 'Claude', el('span', { class: 'key' }, 'Alt+C'));
   claudeBtn.onclick = (e) => { e.preventDefault(); e.stopPropagation(); issueClaude(i, claudeBtn); };
   return el('div', { class: 'pr', 'data-key': i.url },
     el('span', { class: 'num' }, String(i.id)),
@@ -1547,7 +1548,7 @@ function issueRow(i) {
     el('span', { class: 'tag' }, i.kind),
     i.iteration ? el('span', { class: 'by' }, i.iteration) : null,
     el('span', { class: 'meta', title: 'last changed' }, age(Date.parse(i.at))),
-    ...sessions.slice(0, 2).map((s) => el('button', { class: 'go jump', title: `Go to session ${s.name} (→)`, onclick: () => select(s.id) }, `↪ ${s.name}`, el('span', { class: 'key' }, '→'))),
+    ...sessions.slice(0, 2).map((s) => el('button', { class: 'go jump', title: `Go to session ${s.name} (Alt+→)`, onclick: () => select(s.id) }, `↪ ${s.name}`, el('span', { class: 'key' }, 'Alt+→'))),
     claudeBtn);
 }
 
@@ -1603,23 +1604,23 @@ function listKey(e) {
   if (move) listSelect(page, i + move);
   else if (e.key === 'Home') listSelect(page, 0);
   else if (e.key === 'End') listSelect(page, rows.length - 1);
-  else if (e.key === 'Enter' && e.ctrlKey) button('.go.claude');
   else if (e.key === '/') $(`#${page}-q`).focus();
   else if (e.key === 'Enter') window.open(row.dataset.key, '_blank', 'noopener');
-  else if (e.key === 'ArrowRight') button('.go.jump');
-  else if (e.key === 'c' && !e.shiftKey) button('.go.claude');
-  else if (e.key === 'r' && !e.shiftKey && page === 'prs') button('.go.review');
+  else if (e.code === 'ArrowRight') button('.go.jump');
+  else if (e.code === 'KeyC' && !e.shiftKey) button('.go.claude');
+  else if (e.code === 'KeyR' && !e.shiftKey && page === 'prs') button('.go.review');
   else return false;
   return true;
 }
 document.addEventListener('keydown', (e) => {
-  if ((page !== 'prs' && page !== 'issues') || e.altKey || (e.ctrlKey && e.key !== 'Enter') || e.metaKey || document.querySelector('dialog[open]')) return;
-  if (e.target.closest?.('input, textarea, .term')) return;
+  if ((page !== 'prs' && page !== 'issues') || e.ctrlKey || e.metaKey || document.querySelector('dialog[open]')) return;
+  // Row actions: C / R / → in the list, Alt+C / Alt+R / Alt+→ anywhere (also while typing a search).
+  if (e.altKey ? !['KeyC', 'KeyR', 'ArrowRight'].includes(e.code) : e.target.closest?.('input, textarea, .term')) return;
   if (listKey(e)) e.preventDefault();
 });
 
 for (const name of ['prs', 'issues']) {
-  searchKeys(name, (e) => (['ArrowDown', 'ArrowUp', 'PageDown', 'PageUp'].includes(e.key) && !e.ctrlKey) || e.key === 'Enter' ? listKey(e) : false);
+  searchKeys(name, (e) => !e.ctrlKey && ['ArrowDown', 'ArrowUp', 'PageDown', 'PageUp', 'Enter'].includes(e.key) && listKey(e));
 }
 
 // ------------------------------------------------------------ list search
