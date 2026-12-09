@@ -48,7 +48,11 @@ aside header { display: flex; align-items: center; gap: 8px; padding: 10px 12px;
 .item .sub { color: var(--dim); font-size: 11.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .item .meta { display: flex; flex-direction: column; align-items: flex-end; gap: 2px; flex: none; }
 .item .age { color: var(--dim); font-size: 11px; }
-.item .key { color: var(--dim); font-size: 10.5px; opacity: .7; }
+.key { color: var(--dim); font-size: 10.5px; opacity: .7; font-weight: 400; white-space: nowrap; }
+button .key { margin-left: 4px; }
+.items-list .pr .key { display: none; }
+.items-list .pr.sel .key { display: inline; }
+.items-list .pr.sel .go.jump ~ .go.jump .key { display: none; }
 .item .x { visibility: hidden; padding: 0 5px; line-height: 1.2; }
 .item:hover .x { visibility: visible; }
 .item .sh { visibility: hidden; padding: 0 4px; font: 11px ui-monospace, "Cascadia Mono", Consolas, monospace; }
@@ -306,4 +310,4 @@ body.touch #terms { bottom: var(--cb-h, 90px); }
   background: var(--bg); color: var(--fg); border: 1px solid var(--line); border-radius: 8px; }
 #cb-send { padding: 9px 14px; font-size: 15px; border-radius: 8px; border: 0; background: var(--accent); color: #fff; }
 body.page #compose { display: none; }
-body.touch .item .key, body.touch #keys-btn { display: none; }
+body.touch .key, body.touch #keys-btn { display: none !important; }

@@ -17,34 +17,38 @@
     <span id="conn" class="conn" title="connection to hub"></span>
     <span id="host">hub</span>
     <label id="auto-next-box" title="After you answer a session, jump to the next one waiting for you (Alt+A). Alt+J jumps once.">
-      <input type="checkbox" id="auto-next"> Auto-next
+      <input type="checkbox" id="auto-next"> Auto-next <span class="key">Alt+A</span>
     </label>
     <button id="reload-btn" class="icon" title="Reload the hub UI (fetches the latest version)">⟳</button>
     <button id="hide-side" class="icon only-narrow" title="Hide sidebar">‹</button>
   </header>
   <div class="new">
-    <button id="new-claude" title="New Claude session (Alt+N; Alt+Enter skips the dialog)">+ Claude</button>
-    <button id="new-shell" title="New shell (Alt+T)">+ Shell</button>
+    <button id="new-claude" title="New Claude session (Alt+N; Alt+Enter skips the dialog)">+ Claude <span class="key">Alt+N</span></button>
+    <button id="new-shell" title="New shell (Alt+T)">+ Shell <span class="key">Alt+T</span></button>
   </div>
   <div id="list"></div>
   <div id="files-nav" class="item nav" title="Browse files of the current session (Alt+F)">
     <svg class="nav-ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M1.8 4.2a1 1 0 0 1 1-1h3.4l1.5 1.6h5.5a1 1 0 0 1 1 1v6.9a1 1 0 0 1-1 1H2.8a1 1 0 0 1-1-1z"/></svg>
     <div class="txt"><div class="name">Files</div></div>
+    <span class="key">Alt+F</span>
   </div>
   <div id="prs-nav" class="item nav" title="Your open pull requests (Alt+P)">
     <svg class="nav-ico" viewBox="0 0 16 16" aria-hidden="true"><circle cx="4" cy="3.5" r="1.8"/><circle cx="4" cy="12.5" r="1.8"/><circle cx="12" cy="12.5" r="1.8"/><path d="M4 5.3v5.4M12 10.7V6.5a2 2 0 0 0-2-2H7.5M9 2.8 7.3 4.5 9 6.2"/></svg>
     <div class="txt"><div class="name">Pull requests</div></div>
     <span id="prs-count" class="age"></span>
+    <span class="key">Alt+P</span>
   </div>
   <div id="issues-nav" class="item nav" title="Azure DevOps work items assigned to you (Alt+I)">
     <svg class="nav-ico" viewBox="0 0 16 16" aria-hidden="true"><rect x="3" y="2.5" width="10" height="11.5" rx="1.2"/><path d="M6 2.5V1.8h4v.7M5.5 6.5h5M5.5 9h5M5.5 11.5h3"/></svg>
     <div class="txt"><div class="name">Work items</div></div>
     <span id="issues-count" class="age"></span>
+    <span class="key">Alt+I</span>
   </div>
   <div id="ports-nav" class="item nav" title="Open the host's localhost ports in this browser (Alt+O)">
     <svg class="nav-ico" viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="3" width="12" height="10" rx="1.5"/><path d="M5 7.5v2M8 7.5v2M11 7.5v2M6.5 13v-2h3v2"/></svg>
     <div class="txt"><div class="name">Ports</div></div>
     <span id="ports-count" class="age"></span>
+    <span class="key">Alt+O</span>
   </div>
   <details id="ended-box">
     <summary>Ended <span id="ended-count"></span></summary>
@@ -75,16 +79,16 @@
   </form>
   <div id="empty">
     <p>No session open.</p>
-    <p><button data-new="claude">+ Claude</button> <button data-new="shell">+ Shell</button></p>
+    <p><button data-new="claude">+ Claude <span class="key">Alt+N</span></button> <button data-new="shell">+ Shell <span class="key">Alt+T</span></button></p>
   </div>
   <div id="files" class="fullpage" hidden>
     <header>
       <h2>Files</h2>
-      <button id="fx-up" class="icon" title="Parent folder (Backspace)">↑</button>
+      <button id="fx-up" class="icon" title="Parent folder (Backspace)">↑ <span class="key">⌫</span></button>
       <input id="fx-path" spellcheck="false" autocomplete="off" title="Type a path and press Enter">
       <button id="fx-hidden" class="icon" title="Show hidden files">.*</button>
       <button id="fx-code" title="Open this folder in VS Code (Shift+click: set SSH host)">VS Code</button>
-      <button id="fx-close" class="icon" title="Back to the session (Esc)">×</button>
+      <button id="fx-close" class="icon" title="Back to the session (Esc)"><span class="key">Esc</span> ×</button>
     </header>
     <div id="fx-split">
       <div id="fx-list" tabindex="-1"></div>
@@ -103,8 +107,9 @@
     <header>
       <h2>Pull requests</h2>
       <span id="prs-info" class="items-info"></span>
+      <span class="key">↑↓ select · Enter open · R review · C Claude · → session</span>
       <button id="prs-refresh" class="icon items-refresh" title="Refresh">⟳</button>
-      <button id="prs-close" class="icon" title="Back to the session (Esc)">×</button>
+      <button id="prs-close" class="icon" title="Back to the session (Esc)"><span class="key">Esc</span> ×</button>
     </header>
     <div id="prs-list" class="items-list" tabindex="-1"></div>
   </div>
@@ -112,8 +117,9 @@
     <header>
       <h2>Work items</h2>
       <span id="issues-info" class="items-info"></span>
+      <span class="key">↑↓ select · Enter open · C Claude · → session</span>
       <button id="issues-refresh" class="icon items-refresh" title="Refresh">⟳</button>
-      <button id="issues-close" class="icon" title="Back to the session (Esc)">×</button>
+      <button id="issues-close" class="icon" title="Back to the session (Esc)"><span class="key">Esc</span> ×</button>
     </header>
     <div id="issues-list" class="items-list" tabindex="-1"></div>
   </div>
@@ -123,7 +129,7 @@
       <span id="ports-info">Opens as http://&lt;port&gt;.&lt;hub name&gt; through the hub tunnel</span>
       <form id="ports-form"><input id="ports-input" type="number" min="1" max="65535" placeholder="port" aria-label="Port to open"><button class="primary">Open</button><button id="ports-fwd" type="button" title="Forward this port to the laptop's own localhost:&lt;port&gt; (via the hub-tunnel script)">Forward to laptop</button></form>
       <button id="ports-refresh" class="icon" title="Refresh">⟳</button>
-      <button id="ports-close" class="icon" title="Back to the session (Esc)">×</button>
+      <button id="ports-close" class="icon" title="Back to the session (Esc)"><span class="key">Esc</span> ×</button>
     </header>
     <div id="ports-list" tabindex="-1"></div>
   </div>

@@ -1324,7 +1324,7 @@ function prSessions(url) {
 
 /** New Claude session about PR `p`; with `review`, it starts by running `/code-review` on it. */
 async function prClaude(p, btn, review = false) {
-  const label = btn.textContent;
+  const label = [...btn.childNodes];
   btn.disabled = true;
   btn.textContent = 'Starting…';
   try {
@@ -1334,7 +1334,7 @@ async function prClaude(p, btn, review = false) {
   } catch (err) {
     toast(err.message, true);
     btn.disabled = false;
-    btn.textContent = label;
+    btn.replaceChildren(...label);
   }
 }
 
@@ -1343,9 +1343,9 @@ function prRow(p) {
   const c = CHECKS[p.checks];
   const sessions = prSessions(p.url);
   const mark = p.source === 'github' ? '#' : '!';
-  const claudeBtn = el('button', { class: 'go new claude', title: 'New Claude session with this PR in its context, in its local checkout' }, 'Claude');
+  const claudeBtn = el('button', { class: 'go new claude', title: 'New Claude session with this PR in its context, in its local checkout (C)' }, 'Claude', el('span', { class: 'key' }, 'C'));
   claudeBtn.onclick = (e) => { e.preventDefault(); e.stopPropagation(); prClaude(p, claudeBtn); };
-  const reviewBtn = el('button', { class: 'go new review', title: 'New Claude session that runs /code-review on this PR (nothing is posted)' }, 'Review');
+  const reviewBtn = el('button', { class: 'go new review', title: 'New Claude session that runs /code-review on this PR (nothing is posted) (R)' }, 'Review', el('span', { class: 'key' }, 'R'));
   reviewBtn.onclick = (e) => { e.preventDefault(); e.stopPropagation(); prClaude(p, reviewBtn, true); };
   return el('div', { class: `pr${p.draft ? ' draft' : ''}`, 'data-key': p.url },
     el('span', { class: 'num' }, `${mark}${p.number}`),
@@ -1357,7 +1357,7 @@ function prRow(p) {
     el('span', { class: `st ck-${p.checks}`, title: c?.[1] || '' }, c?.[0] || ''),
     el('span', { class: `st rv-${p.review}`, title: r?.[1] || '' }, r?.[0] || ''),
     el('span', { class: 'meta', title: p.source === 'github' ? 'last updated' : 'opened' }, age(Date.parse(p.at))),
-    ...sessions.slice(0, 2).map((s) => el('button', { class: 'go jump', title: `Go to session ${s.name}`, onclick: () => select(s.id) }, `↪ ${s.name}`)),
+    ...sessions.slice(0, 2).map((s) => el('button', { class: 'go jump', title: `Go to session ${s.name} (→)`, onclick: () => select(s.id) }, `↪ ${s.name}`, el('span', { class: 'key' }, '→'))),
     reviewBtn,
     claudeBtn);
 }
@@ -1432,6 +1432,7 @@ function issueSessions(i) {
 }
 
 async function issueClaude(i, btn) {
+  const label = [...btn.childNodes];
   btn.disabled = true;
   btn.textContent = 'Starting…';
   try {
@@ -1441,7 +1442,7 @@ async function issueClaude(i, btn) {
   } catch (err) {
     toast(err.message, true);
     btn.disabled = false;
-    btn.textContent = 'Claude';
+    btn.replaceChildren(...label);
   }
 }
 
@@ -1450,7 +1451,7 @@ const ISSUE_STATES = ['Doing', 'Active', 'In Progress', 'Committed', 'Review', '
 
 function issueRow(i) {
   const sessions = issueSessions(i);
-  const claudeBtn = el('button', { class: 'go new claude', title: 'New Claude session with this work item in its context' }, 'Claude');
+  const claudeBtn = el('button', { class: 'go new claude', title: 'New Claude session with this work item in its context (C)' }, 'Claude', el('span', { class: 'key' }, 'C'));
   claudeBtn.onclick = (e) => { e.preventDefault(); e.stopPropagation(); issueClaude(i, claudeBtn); };
   return el('div', { class: 'pr', 'data-key': i.url },
     el('span', { class: 'num' }, String(i.id)),
@@ -1458,7 +1459,7 @@ function issueRow(i) {
     el('span', { class: 'tag' }, i.kind),
     i.iteration ? el('span', { class: 'by' }, i.iteration) : null,
     el('span', { class: 'meta', title: 'last changed' }, age(Date.parse(i.at))),
-    ...sessions.slice(0, 2).map((s) => el('button', { class: 'go jump', title: `Go to session ${s.name}`, onclick: () => select(s.id) }, `↪ ${s.name}`)),
+    ...sessions.slice(0, 2).map((s) => el('button', { class: 'go jump', title: `Go to session ${s.name} (→)`, onclick: () => select(s.id) }, `↪ ${s.name}`, el('span', { class: 'key' }, '→'))),
     claudeBtn);
 }
 
