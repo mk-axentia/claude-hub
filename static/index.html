@@ -107,7 +107,7 @@
     <header>
       <h2>Ports</h2>
       <span id="ports-info">Opens as http://&lt;port&gt;.&lt;hub name&gt; through the hub tunnel</span>
-      <form id="ports-form"><input id="ports-input" type="number" min="1" max="65535" placeholder="port" aria-label="Port to open"><button class="primary">Open</button></form>
+      <form id="ports-form"><input id="ports-input" type="number" min="1" max="65535" placeholder="port" aria-label="Port to open"><button class="primary">Open</button><button id="ports-fwd" type="button" title="Forward this port to the laptop's own localhost:&lt;port&gt; (via the hub-tunnel script)">Forward to laptop</button></form>
       <button id="ports-refresh" class="icon" title="Refresh">⟳</button>
       <button id="ports-close" class="icon" title="Back to the session (Esc)">×</button>
     </header>

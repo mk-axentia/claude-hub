@@ -1313,6 +1313,20 @@ $('#ports-form').onsubmit = (e) => {
   const port = Number($('#ports-input').value);
   if (port >= 1 && port <= 65535) openPort(port);
 };
+$('#ports-fwd').onclick = () => {
+  const port = Number($('#ports-input').value);
+  if (port >= 1 && port <= 65535) setForward(port, true);
+  else $('#ports-input').focus();
+};
+
+/** Ask the laptop's tunnel script to forward (or stop forwarding) `port` as its own localhost:<port>. */
+async function setForward(port, on) {
+  try {
+    if (on) await api('POST', '/api/forwards', { port });
+    else await api('DELETE', `/api/forwards/${port}`);
+  } catch (err) { toast(`Forward failed: ${err.message}`, true); }
+  loadPorts();
+}
 
 function showPorts() {
   openPage('ports');
@@ -1357,12 +1371,42 @@ async function openPort(port) {
 
 function portRow(p) {
   const s = p.session && state.sessions.find((x) => x.id === p.session);
+  const fwd = ports.data.forwards.some((f) => f.port === p.port);
   return el('div', { class: 'port' },
     el('span', { class: 'num' }, `:${p.port}`),
     el('span', { class: 'proc', title: p.pid ? `pid ${p.pid}` : 'another user\'s process' }, p.process || '—'),
     el('span', { class: 'cmd', title: p.cmd }, p.cmd),
     s ? el('button', { class: 'go jump', title: `Go to session ${s.name}`, onclick: () => select(s.id) }, `↪ ${s.name}`) : null,
+    el('button', {
+      class: `go fwd${fwd ? ' on' : ''}`,
+      title: fwd ? 'Forwarded to the laptop (see the top of the page)' : `Forward to the laptop as its own localhost:${p.port} (for logins that only allow that origin)`,
+      onclick: () => setForward(p.port, !fwd),
+    }, fwd ? '⇄ Forwarded' : '⇄ Laptop'),
     el('a', { class: 'go open', href: portUrl(p.port), target: '_blank', rel: 'noopener', title: `Open ${portOrigin(p.port)} in a new tab` }, 'Open ↗'));
+}
+
+const FWD_STATE = {
+  active: 'Active', starting: 'Starting…', pending: 'Pending…', busy: 'Port busy', failed: 'Failed', offline: 'Laptop offline',
+};
+
+/** A port forwarded to the laptop: status from its tunnel script, link to the laptop's own localhost. */
+function forwardRow(f) {
+  const listener = ports.data.ports.find((p) => p.port === f.port);
+  const url = `${f.tls ? 'https' : 'http'}://localhost:${f.port}/`;
+  const detail = f.detail || {
+    active: `Forwarded: localhost:${f.port} on the laptop reaches localhost:${f.port} here`,
+    busy: `Something else listens on localhost:${f.port} on the laptop`,
+    pending: 'Waiting for the laptop\'s tunnel script to pick it up',
+  }[f.state] || '';
+  return el('div', { class: 'port' },
+    el('span', { class: 'num' }, `:${f.port}`),
+    el('span', { class: `fstate ${f.state}`, title: detail }, FWD_STATE[f.state] || f.state),
+    el('span', { class: 'cmd', title: detail }, [listener ? listener.process : 'nothing listens here yet', detail].filter(Boolean).join(' · ')),
+    el('a', {
+      class: `go open${f.state === 'active' ? '' : ' off'}`, href: url, target: '_blank', rel: 'noopener',
+      title: `Open ${url} on the laptop`,
+    }, `${url.replace(/\/$/, '')} ↗`),
+    el('button', { class: 'go stop', title: 'Stop forwarding', onclick: () => setForward(f.port, false) }, '×'));
 }
 
 function drawPorts() {
@@ -1376,6 +1420,10 @@ function drawPorts() {
     if (!group.length) list.append(el('div', { class: 'msg' }, 'None.'));
     for (const p of group) list.append(portRow(p));
   };
+  if (ports.data.forwards.length) {
+    list.append(el('h3', {}, 'Forwarded to laptop', el('span', { class: 'cnt' }, ` ${ports.data.forwards.length}`)));
+    for (const f of ports.data.forwards) list.append(forwardRow(f));
+  }
   section('From hub sessions', own);
   section('Other listeners', other);
 }

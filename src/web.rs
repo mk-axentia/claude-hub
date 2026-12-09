@@ -1,6 +1,6 @@
 //! HTTP + WebSocket server. Binds to localhost only; reach it through an SSH tunnel.
 
-use crate::{history, paths, ports, prs, tmux, view};
+use crate::{forwards, history, paths, ports, prs, tmux, view};
 use axum::{
     Json, Router,
     extract::{
@@ -107,6 +107,10 @@ pub async fn serve() -> anyhow::Result<()> {
         .route("/api/prs", get(pull_requests))
         .route("/api/prs/session", post(pr_session))
         .route("/api/ports", get(list_ports))
+        .route("/api/ports/signin", get(port_signin))
+        .route("/api/forwards", post(add_forward))
+        .route("/api/forwards/{port}", delete(remove_forward))
+        .route("/api/forwards/sync", post(sync_forwards))
         .route("/manifest.webmanifest", get(|| async { asset("manifest.webmanifest") }))
         .route("/sw.js", get(|| async { asset("sw.js") }))
         .route(
@@ -126,10 +130,14 @@ pub async fn serve() -> anyhow::Result<()> {
 // ---------------------------------------------------------------- auth
 
 /// `localhost`, any `*.localhost` (browsers resolve those to loopback themselves, e.g.
-/// `claude.localhost` via a laptop tunnel on port 80), or a loopback address.
+/// `claude.localhost` via a laptop tunnel on port 80), or an IP address (a phone on the
+/// laptop's LAN IP). DNS rebinding needs a domain name, so IP literals are safe.
 fn local_host(host: &str) -> bool {
     let name = host.rsplit_once(':').map_or(host, |(h, _)| h);
-    ports::is_local_name(name) || matches!(name, "127.0.0.1" | "[::1]")
+    let v6 = name.strip_prefix('[').and_then(|n| n.strip_suffix(']'));
+    ports::is_local_name(name)
+        || name.parse::<std::net::Ipv4Addr>().is_ok()
+        || v6.is_some_and(|n| n.parse::<std::net::Ipv6Addr>().is_ok())
 }
 
 fn cookie_token(headers: &HeaderMap) -> Option<String> {
@@ -269,11 +277,17 @@ fn build_id() -> &'static str {
     })
 }
 
-/// index.html with asset URLs tagged by build, so a reload never mixes versions.
-async fn index() -> Response {
+/// index.html with asset URLs tagged by build, so a reload never mixes versions. Also signs
+/// the browser in for all ports under the hub's name (see `ports::domain_cookie`).
+async fn index(State(app): State<App>, headers: HeaderMap) -> Response {
     let (mime, body) = load("index.html").expect("index.html is embedded");
     let html = String::from_utf8_lossy(&body).replace("__BUILD__", build_id());
-    ([(header::CONTENT_TYPE, mime), (header::CACHE_CONTROL, "no-cache")], html).into_response()
+    let mut resp = ([(header::CONTENT_TYPE, mime), (header::CACHE_CONTROL, "no-cache")], html).into_response();
+    let host = headers.get(header::HOST).and_then(|h| h.to_str().ok()).unwrap_or("");
+    if let Some(c) = ports::domain_cookie(host, &app.proxy_key).and_then(|c| c.parse().ok()) {
+        resp.headers_mut().append(header::SET_COOKIE, c);
+    }
+    resp
 }
 
 async fn static_file(Path(file): Path<String>) -> Response {
@@ -853,9 +867,52 @@ struct PortsListing {
     key: String,
     auth_path: &'static str,
     ports: Vec<ports::Listener>,
+    /// Ports forwarded to the laptop by its tunnel script (see `forwards`).
+    forwards: Vec<forwards::Forward>,
+}
+
+#[derive(Deserialize)]
+struct PortSignIn {
+    port: u16,
+    #[serde(default)]
+    to: String,
+}
+
+/// A port visited without its cookie lands here (signed in to the hub) and is sent back
+/// through the port's AUTH_PATH.
+async fn port_signin(State(app): State<App>, headers: HeaderMap, Query(q): Query<PortSignIn>) -> Response {
+    let host = headers.get(header::HOST).and_then(|h| h.to_str().ok()).unwrap_or("");
+    let mut resp = Redirect::to(&ports::signin_target(host, q.port, &q.to, &app.proxy_key)).into_response();
+    if let Some(c) = ports::domain_cookie(host, &app.proxy_key).and_then(|c| c.parse().ok()) {
+        resp.headers_mut().append(header::SET_COOKIE, c);
+    }
+    resp
 }
 
 async fn list_ports(State(app): State<App>) -> Json<PortsListing> {
     let ports = tokio::task::spawn_blocking(ports::list).await.unwrap_or_default();
-    Json(PortsListing { key: app.proxy_key.to_string(), auth_path: ports::AUTH_PATH, ports })
+    let forwards = forwards::list().await;
+    Json(PortsListing { key: app.proxy_key.to_string(), auth_path: ports::AUTH_PATH, ports, forwards })
+}
+
+#[derive(Deserialize)]
+struct ForwardReq {
+    port: u16,
+}
+
+async fn add_forward(Json(req): Json<ForwardReq>) -> Response {
+    match forwards::add(req.port) {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(e) => err(e),
+    }
+}
+
+async fn remove_forward(Path(port): Path<u16>) -> StatusCode {
+    forwards::remove(port);
+    StatusCode::NO_CONTENT
+}
+
+/// Polled by the laptop's tunnel script with the hub token (Bearer); plain text both ways.
+async fn sync_forwards(body: String) -> String {
+    forwards::sync(&body)
 }

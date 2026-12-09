@@ -1,3 +1,4 @@
+mod forwards;
 mod history;
 mod hook;
 mod paths;

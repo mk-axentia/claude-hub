@@ -174,7 +174,13 @@ pub async fn handle(req: Request, port: u16, key: &str) -> Response {
         return ([(header::SET_COOKIE, cookie)], Redirect::to(&to)).into_response();
     }
     if !cookie(req.headers(), COOKIE).is_some_and(|t| eq_ct(&t, key)) {
-        return page(StatusCode::UNAUTHORIZED, "Not signed in for this port. Open it from the hub's Ports page.");
+        // Through the hub, which knows the key when signed in and sends the browser back
+        // via AUTH_PATH (and sets the cookie for all ports under its name).
+        let back = req.uri().path_and_query().map_or("/", |p| p.as_str());
+        return match hub_authority(&host) {
+            Some(hub) => Redirect::to(&format!("http://{hub}/api/ports/signin?port={port}&to={}", encode(back))).into_response(),
+            None => page(StatusCode::UNAUTHORIZED, "Not signed in for this port. Open it from the hub's Ports page."),
+        };
     }
     // Pages of the hub or of other opened ports may call this one; other sites may not.
     if let Some(origin) = req.headers().get(header::ORIGIN).and_then(|o| o.to_str().ok()) {
@@ -193,6 +199,36 @@ pub async fn handle(req: Request, port: u16, key: &str) -> Response {
         Ok(resp) => resp,
         Err(e) => page(StatusCode::BAD_GATEWAY, &format!("Nothing answering on localhost:{port} ({e}).")),
     }
+}
+
+/// `4200.claude.localhost:80` -> `claude.localhost:80`: where the hub itself is reached.
+fn hub_authority(host: &str) -> Option<String> {
+    let (name, port) = host.rsplit_once(':').map_or((host, None), |(h, p)| (h, Some(p)));
+    let (_, rest) = name.split_once('.')?;
+    Some(port.map_or_else(|| rest.to_string(), |p| format!("{rest}:{p}")))
+}
+
+/// The port cookie for every port under the hub's name (`Domain=claude.localhost`), so
+/// typed-in port URLs work too. None for plain `localhost`: browsers refuse it as a domain.
+pub fn domain_cookie(hub_host: &str, key: &str) -> Option<String> {
+    let name = hub_host.rsplit_once(':').map_or(hub_host, |(h, _)| h);
+    (name != "localhost" && is_local_name(name) && proxy_port(hub_host).is_none())
+        .then(|| format!("{COOKIE}={key}; Domain={name}; Path=/; HttpOnly; SameSite=Lax; Max-Age=31536000"))
+}
+
+/// Where the hub sends the browser to sign in for `port` and land on `to`.
+pub fn signin_target(hub_host: &str, port: u16, to: &str, key: &str) -> String {
+    let to = if to.starts_with('/') && !to.starts_with("//") { to } else { "/" };
+    format!("http://{port}.{hub_host}{AUTH_PATH}?k={key}&to={}", encode(to))
+}
+
+pub fn encode(s: &str) -> String {
+    s.bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => (b as char).to_string(),
+            _ => format!("%{b:02X}"),
+        })
+        .collect()
 }
 
 fn percent_decode(s: &str) -> String {
@@ -356,6 +392,17 @@ async fn connect(port: u16, tls: bool) -> anyhow::Result<Box<dyn Io>> {
     Ok(Box::new(stream))
 }
 
+/// Whether `port` speaks TLS (cached); None while nothing listens on it.
+pub async fn tls(port: u16) -> Option<bool> {
+    if let Some(t) = tls_ports().lock().unwrap().get(&port).copied() {
+        return Some(t);
+    }
+    connect(port, false).await.ok()?;
+    let t = speaks_tls(port).await;
+    tls_ports().lock().unwrap().insert(port, t);
+    Some(t)
+}
+
 /// A TLS handshake succeeds only against a TLS server; plain HTTP servers answer it with 400.
 async fn speaks_tls(port: u16) -> bool {
     connect(port, true).await.is_ok()
@@ -448,5 +495,12 @@ mod tests {
         assert_eq!(upstream_origin("http://4201.claude.localhost", "80").as_deref(), Some("http://localhost:4201"));
         assert_eq!(upstream_origin("http://example.com", "1820"), None);
         assert_eq!(percent_decode("%2Fa%20b"), "/a b");
+        assert_eq!(percent_decode(&encode("/a b?x=1&y")), "/a b?x=1&y");
+        assert_eq!(hub_authority("4200.claude.localhost").as_deref(), Some("claude.localhost"));
+        assert_eq!(hub_authority("4200.localhost:1820").as_deref(), Some("localhost:1820"));
+        assert!(domain_cookie("claude.localhost", "k").unwrap().contains("Domain=claude.localhost;"));
+        assert!(domain_cookie("localhost:1820", "k").is_none());
+        assert!(domain_cookie("4200.claude.localhost", "k").is_none());
+        assert_eq!(signin_target("claude.localhost", 4200, "//evil", "k"), "http://4200.claude.localhost/.claude-hub/auth?k=k&to=%2F");
     }
 }
