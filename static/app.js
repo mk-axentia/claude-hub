@@ -294,6 +294,9 @@ function connectTerm(t) {
   ws.onopen = () => {
     t.retry = 0;
     t.term.reset();
+    // The size may have changed while connecting (e.g. the session's side panel opening right
+    // after), and resizes are only sent on an open socket.
+    ws.send(JSON.stringify({ cols: t.term.cols, rows: t.term.rows }));
     if (t.id === current) $('#overlay').hidden = true;
   };
   ws.onmessage = (e) => t.term.write(new Uint8Array(e.data));
