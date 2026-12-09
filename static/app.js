@@ -449,7 +449,11 @@ async function toggleShell() {
 }
 
 window.addEventListener('focus', () => {
-  if (current) { unseen.delete(current); render(); terms.get(current)?.term.focus(); }
+  if (!current) return;
+  unseen.delete(current);
+  render();
+  // A full-screen page keeps the keys; the terminal under it is hidden.
+  if (!page) terms.get(current)?.term.focus();
 });
 document.addEventListener('visibilitychange', () => {
   if (!document.hidden && current) { unseen.delete(current); render(); }
@@ -478,6 +482,7 @@ const SHORTCUTS = [
     ['Alt+←', 'Close the side panel'],
     ['Esc', 'Close preview (when focused) or page'],
     ['↑ ↓ Enter Backspace', 'Files page: move (previews on the right), open folder, parent folder (also ← →, Home/End, PgUp/PgDn)'],
+    ['↑ ↓ Enter C R →', 'PR / work item pages: move, open in browser, new Claude session, Review (PRs), go to its session (also Home/End, PgUp/PgDn)'],
     ['F1 / Alt+?', 'This list'],
   ]],
   ['Terminal', [
@@ -1319,7 +1324,7 @@ function prSessions(url) {
 
 /** New Claude session about PR `p`; with `review`, it starts by running `/code-review` on it. */
 async function prClaude(p, btn, review = false) {
-  const label = btn.textContent;
+  const label = [...btn.childNodes];
   btn.disabled = true;
   btn.textContent = 'Starting…';
   try {
@@ -1329,7 +1334,7 @@ async function prClaude(p, btn, review = false) {
   } catch (err) {
     toast(err.message, true);
     btn.disabled = false;
-    btn.textContent = label;
+    btn.replaceChildren(...label);
   }
 }
 
@@ -1338,11 +1343,11 @@ function prRow(p) {
   const c = CHECKS[p.checks];
   const sessions = prSessions(p.url);
   const mark = p.source === 'github' ? '#' : '!';
-  const claudeBtn = el('button', { class: 'go new', title: 'New Claude session with this PR in its context, in its local checkout' }, 'Claude');
+  const claudeBtn = el('button', { class: 'go new claude', title: 'New Claude session with this PR in its context, in its local checkout (C)' }, 'Claude', el('span', { class: 'key' }, 'C'));
   claudeBtn.onclick = (e) => { e.preventDefault(); e.stopPropagation(); prClaude(p, claudeBtn); };
-  const reviewBtn = el('button', { class: 'go new', title: 'New Claude session that runs /code-review on this PR (nothing is posted)' }, 'Review');
+  const reviewBtn = el('button', { class: 'go new review', title: 'New Claude session that runs /code-review on this PR (nothing is posted) (R)' }, 'Review', el('span', { class: 'key' }, 'R'));
   reviewBtn.onclick = (e) => { e.preventDefault(); e.stopPropagation(); prClaude(p, reviewBtn, true); };
-  return el('div', { class: `pr${p.draft ? ' draft' : ''}` },
+  return el('div', { class: `pr${p.draft ? ' draft' : ''}`, 'data-key': p.url },
     el('span', { class: 'num' }, `${mark}${p.number}`),
     el('a', { class: 'ti', href: p.url, target: '_blank', rel: 'noopener', title: `${p.title}\n${p.branch} → ${p.target}\n${p.url}` }, p.title),
     p.role === 'reviewer' ? el('span', { class: 'by' }, p.author) : null,
@@ -1352,7 +1357,7 @@ function prRow(p) {
     el('span', { class: `st ck-${p.checks}`, title: c?.[1] || '' }, c?.[0] || ''),
     el('span', { class: `st rv-${p.review}`, title: r?.[1] || '' }, r?.[0] || ''),
     el('span', { class: 'meta', title: p.source === 'github' ? 'last updated' : 'opened' }, age(Date.parse(p.at))),
-    ...sessions.slice(0, 2).map((s) => el('button', { class: 'go jump', title: `Go to session ${s.name}`, onclick: () => select(s.id) }, `↪ ${s.name}`)),
+    ...sessions.slice(0, 2).map((s) => el('button', { class: 'go jump', title: `Go to session ${s.name} (→)`, onclick: () => select(s.id) }, `↪ ${s.name}`, el('span', { class: 'key' }, '→'))),
     reviewBtn,
     claudeBtn);
 }
@@ -1380,6 +1385,7 @@ function drawPrs() {
   };
   section('Mine', mine);
   section('To review', review, pending ? ` · ${pending} waiting for you` : '');
+  listSelect('prs');
 }
 
 // ------------------------------------------------------------ Azure DevOps work items
@@ -1426,6 +1432,7 @@ function issueSessions(i) {
 }
 
 async function issueClaude(i, btn) {
+  const label = [...btn.childNodes];
   btn.disabled = true;
   btn.textContent = 'Starting…';
   try {
@@ -1435,7 +1442,7 @@ async function issueClaude(i, btn) {
   } catch (err) {
     toast(err.message, true);
     btn.disabled = false;
-    btn.textContent = 'Claude';
+    btn.replaceChildren(...label);
   }
 }
 
@@ -1444,15 +1451,15 @@ const ISSUE_STATES = ['Doing', 'Active', 'In Progress', 'Committed', 'Review', '
 
 function issueRow(i) {
   const sessions = issueSessions(i);
-  const claudeBtn = el('button', { class: 'go new', title: 'New Claude session with this work item in its context' }, 'Claude');
+  const claudeBtn = el('button', { class: 'go new claude', title: 'New Claude session with this work item in its context (C)' }, 'Claude', el('span', { class: 'key' }, 'C'));
   claudeBtn.onclick = (e) => { e.preventDefault(); e.stopPropagation(); issueClaude(i, claudeBtn); };
-  return el('div', { class: 'pr' },
+  return el('div', { class: 'pr', 'data-key': i.url },
     el('span', { class: 'num' }, String(i.id)),
     el('a', { class: 'ti', href: i.url, target: '_blank', rel: 'noopener', title: `${i.kind}: ${i.title}\n${i.project}${i.iteration ? ` · ${i.iteration}` : ''}\n${i.url}` }, i.title),
     el('span', { class: 'tag' }, i.kind),
     i.iteration ? el('span', { class: 'by' }, i.iteration) : null,
     el('span', { class: 'meta', title: 'last changed' }, age(Date.parse(i.at))),
-    ...sessions.slice(0, 2).map((s) => el('button', { class: 'go jump', title: `Go to session ${s.name}`, onclick: () => select(s.id) }, `↪ ${s.name}`)),
+    ...sessions.slice(0, 2).map((s) => el('button', { class: 'go jump', title: `Go to session ${s.name} (→)`, onclick: () => select(s.id) }, `↪ ${s.name}`, el('span', { class: 'key' }, '→'))),
     claudeBtn);
 }
 
@@ -1473,7 +1480,48 @@ function drawIssues() {
     list.append(el('h3', {}, el('span', { class: `tag ${cls(st)}` }, st), el('span', { class: 'cnt' }, ` ${group.length}`)));
     for (const i of group) list.append(issueRow(i));
   }
+  listSelect('issues');
 }
+
+// ------------------------------------------------------------ PR / work item page keys
+
+const listSel = {}; // page → key (URL) of the selected row, kept across reloads
+
+/** Select row `i` (default: the remembered one, else the first) on list page `name`. */
+function listSelect(name, i) {
+  const rows = [...$(`#${name}-list`).querySelectorAll('.pr')];
+  if (!rows.length) return;
+  if (i === undefined) i = Math.max(0, rows.findIndex((r) => r.dataset.key === listSel[name]));
+  i = Math.max(0, Math.min(rows.length - 1, i));
+  rows.forEach((r, j) => r.classList.toggle('sel', j === i));
+  listSel[name] = rows[i].dataset.key;
+  rows[i].scrollIntoView({ block: 'nearest' });
+}
+
+function listKey(e) {
+  const list = $(`#${page}-list`);
+  const rows = [...list.querySelectorAll('.pr')];
+  if (!rows.length) return false;
+  const i = Math.max(0, rows.findIndex((r) => r.classList.contains('sel')));
+  const row = rows[i];
+  const pageRows = Math.max(1, Math.floor(list.clientHeight / (row.offsetHeight || 28)) - 2);
+  const move = { ArrowDown: 1, ArrowUp: -1, PageDown: pageRows, PageUp: -pageRows }[e.key];
+  const button = (sel) => { const b = row.querySelector(sel); if (b && !b.disabled) b.click(); };
+  if (move) listSelect(page, i + move);
+  else if (e.key === 'Home') listSelect(page, 0);
+  else if (e.key === 'End') listSelect(page, rows.length - 1);
+  else if (e.key === 'Enter') window.open(row.dataset.key, '_blank', 'noopener');
+  else if (e.key === 'ArrowRight') button('.go.jump');
+  else if (e.key === 'c' && !e.shiftKey) button('.go.claude');
+  else if (e.key === 'r' && !e.shiftKey && page === 'prs') button('.go.review');
+  else return false;
+  return true;
+}
+document.addEventListener('keydown', (e) => {
+  if ((page !== 'prs' && page !== 'issues') || e.altKey || e.ctrlKey || e.metaKey || document.querySelector('dialog[open]')) return;
+  if (e.target.closest?.('input, textarea, .term')) return;
+  if (listKey(e)) e.preventDefault();
+});
 
 // ------------------------------------------------------------ ports
 
@@ -1660,28 +1708,27 @@ document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape' && !$('#preview').hidden && !$('#dlg').open && document.activeElement?.closest('#preview')) closePreview();
 });
 
-// Resizable preview width.
-{
-  const saved = localStorageGet('pvWidth');
-  if (saved) document.documentElement.style.setProperty('--pv-width', saved);
-  $('#pv-grip').addEventListener('pointerdown', (e) => {
+/** Drag `grip` to set CSS width variable `cssVar` (remembered as `key`); `width(x)` maps the pointer to a width. */
+function resizable(grip, cssVar, key, width) {
+  const saved = localStorageGet(key);
+  if (saved) document.documentElement.style.setProperty(cssVar, saved);
+  grip.addEventListener('pointerdown', (e) => {
     e.preventDefault();
     document.body.classList.add('resizing');
-    const move = (ev) => {
-      const w = Math.max(200, Math.min(window.innerWidth - 300, window.innerWidth - ev.clientX));
-      document.documentElement.style.setProperty('--pv-width', w + 'px');
-    };
+    const move = (ev) => document.documentElement.style.setProperty(cssVar, `${width(ev.clientX)}px`);
     const up = () => {
       document.body.classList.remove('resizing');
       window.removeEventListener('pointermove', move);
       window.removeEventListener('pointerup', up);
-      localStorageSet('pvWidth', getComputedStyle(document.documentElement).getPropertyValue('--pv-width'));
+      localStorageSet(key, getComputedStyle(document.documentElement).getPropertyValue(cssVar));
       fitCurrent();
     };
     window.addEventListener('pointermove', move);
     window.addEventListener('pointerup', up);
   });
 }
+resizable($('#pv-grip'), '--pv-width', 'pvWidth', (x) => Math.max(200, Math.min(window.innerWidth - 300, window.innerWidth - x)));
+resizable($('#side-grip'), '--side-width', 'sideWidth', (x) => Math.max(200, Math.min(window.innerWidth / 2, x)));
 
 let toastTimer = null;
 function toastAction(text, label, fn, ms) {

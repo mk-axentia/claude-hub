@@ -25,7 +25,7 @@ button.primary { background: var(--accent); border-color: var(--accent); color: 
 button.primary.danger { background: var(--err); border-color: var(--err); }
 button.icon { background: none; border: none; padding: 2px 6px; color: var(--dim); }
 
-aside { width: 270px; flex: none; background: var(--side); border-right: 1px solid var(--line);
+aside { width: var(--side-width, 270px); flex: none; position: relative; background: var(--side); border-right: 1px solid var(--line);
   display: flex; flex-direction: column; min-height: 0; }
 aside header { display: flex; align-items: center; gap: 8px; padding: 10px 12px; font-weight: 600; }
 #host { flex: 1; }
@@ -48,7 +48,11 @@ aside header { display: flex; align-items: center; gap: 8px; padding: 10px 12px;
 .item .sub { color: var(--dim); font-size: 11.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .item .meta { display: flex; flex-direction: column; align-items: flex-end; gap: 2px; flex: none; }
 .item .age { color: var(--dim); font-size: 11px; }
-.item .key { color: var(--dim); font-size: 10.5px; opacity: .7; }
+.key { color: var(--dim); font-size: 10.5px; opacity: .7; font-weight: 400; white-space: nowrap; }
+button .key { margin-left: 4px; }
+.items-list .pr .key { display: none; }
+.items-list .pr.sel .key { display: inline; }
+.items-list .pr.sel .go.jump ~ .go.jump .key { display: none; }
 .item .x { visibility: hidden; padding: 0 5px; line-height: 1.2; }
 .item:hover .x { visibility: visible; }
 .item .sh { visibility: hidden; padding: 0 4px; font: 11px ui-monospace, "Cascadia Mono", Consolas, monospace; }
@@ -129,6 +133,8 @@ dialog.shell .claude-only { display: none; }
 
 #preview { width: var(--pv-width, 45%); flex: none; position: relative; display: flex; flex-direction: column;
   border-left: 1px solid var(--line); background: var(--side); min-width: 200px; }
+#side-grip { position: absolute; right: -4px; top: 0; bottom: 0; width: 8px; cursor: col-resize; z-index: 4; }
+@media (max-width: 760px) { #side-grip { display: none; } }
 #pv-grip { position: absolute; left: -4px; top: 0; bottom: 0; width: 8px; cursor: col-resize; z-index: 4; }
 #preview header { display: flex; align-items: center; gap: 4px; padding: 6px 8px; border-bottom: 1px solid var(--line); }
 #pv-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--dim); font: 12px ui-monospace, "Cascadia Mono", Consolas, monospace; }
@@ -274,6 +280,8 @@ body.page #preview { display: none; }
 @media (hover: none) { .items-list .go.new { visibility: visible; } }
 #prs-count, #issues-count { display: flex; gap: 6px; align-items: center; }
 .items-list .pr:hover { background: var(--hover); }
+.items-list .pr.sel { background: var(--active); box-shadow: inset 2px 0 var(--accent); }
+.items-list .pr.sel .go.new { visibility: visible; }
 .items-list .tag.state-active { border-color: var(--working); color: var(--working); }
 .items-list .tag.state-blocked { border-color: var(--err); color: var(--err); }
 .items-list .pr.draft .ti { color: var(--dim); }
@@ -304,4 +312,4 @@ body.touch #terms { bottom: var(--cb-h, 90px); }
   background: var(--bg); color: var(--fg); border: 1px solid var(--line); border-radius: 8px; }
 #cb-send { padding: 9px 14px; font-size: 15px; border-radius: 8px; border: 0; background: var(--accent); color: #fff; }
 body.page #compose { display: none; }
-body.touch .item .key, body.touch #keys-btn { display: none; }
+body.touch .key, body.touch #keys-btn { display: none !important; }
