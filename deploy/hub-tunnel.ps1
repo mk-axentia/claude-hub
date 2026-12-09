@@ -15,6 +15,11 @@
 #   New-NetFirewallRule -DisplayName "claude-hub LAN" -Direction Inbound -Protocol TCP `
 #       -LocalPort 1820 -Profile Private -RemoteAddress LocalSubnet -Action Allow
 #
+# This laptop's own hub (deploy\install-windows.ps1) can show up in the host's hub too: run with
+# -Peer laptop:1830 (name and the local hub's CLAUDE_HUB_PORT, which must not be 1820, the
+# tunnel's). The same port on the host is reverse-forwarded to it, and it is registered there with
+# its token (%USERPROFILE%\.config\claude-hub\token). A hub in WSL: see hub-tunnel.sh.
+#
 # Autostart: Win+R -> shell:startup, create a shortcut with target
 #   powershell.exe -WindowStyle Hidden -ExecutionPolicy Bypass -File C:\path\to\hub-tunnel.ps1
 param(
@@ -22,7 +27,8 @@ param(
     [int]$Port = 1820,              # hub port on the host, forwarded to the same local port
     [int]$WebPort = 80,             # extra local port without a number in the URL; 0 = off
     [int]$PollSeconds = 3,          # how often to ask the hub which ports to forward
-    [switch]$Lan                    # also listen on the laptop's LAN IPs (phone access)
+    [switch]$Lan,                   # also listen on the laptop's LAN IPs (phone access)
+    [string]$Peer = ""              # <name>:<port> of a hub on this laptop to show in the host's hub
 )
 
 $SshOpts = @("-N", "-o", "BatchMode=yes", "-o", "ServerAliveInterval=5", "-o", "ServerAliveCountMax=2",
@@ -50,6 +56,35 @@ function Get-HubToken {
 
 $Main = $null
 $Token = $null
+$PeerProc = $null
+$PeerRetryAt = Get-Date
+$Registered = $false
+
+function Test-Listening([int]$p) { -not (Test-PortFree $p) }
+
+# Reverse-forward this laptop's hub to the host and register it there (see the top of the file).
+function Update-Peer {
+    if (-not $Peer) { return }
+    $name, $p = $Peer -split ":", 2
+    $p = [int]$p
+    if (-not (Test-Listening $p)) { return }
+    if (-not $script:PeerProc -or $script:PeerProc.HasExited) {
+        # It exited: the host may still hold the port from the last connection, so wait a little.
+        if ($script:PeerProc) { $script:PeerProc = $null; $script:PeerRetryAt = (Get-Date).AddSeconds(10) }
+        if ((Get-Date) -lt $script:PeerRetryAt) { return }
+        $script:PeerProc = Start-Ssh @("-R", "127.0.0.1:${p}:127.0.0.1:${p}")
+        $script:Registered = $false
+    }
+    if ($script:Registered -or -not $script:Token) { return }
+    $own = Get-Content (Join-Path $env:USERPROFILE ".config\claude-hub\token") -ErrorAction SilentlyContinue
+    if (-not $own) { return }
+    try {
+        $body = @{ name = $name; port = $p; token = ([string]$own).Trim() } | ConvertTo-Json -Compress
+        Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:${Port}/api/peers" -Headers @{ Authorization = "Bearer $($script:Token)" } `
+            -ContentType "application/json" -Body $body -TimeoutSec 5 | Out-Null
+        $script:Registered = $true
+    } catch { }
+}
 $Fwd = @{}   # port -> @{ Proc; State; Detail; RetryAt }
 
 # Start, check and stop the per-port forwards so they match the hub's wanted list.
@@ -97,6 +132,7 @@ try {
             $Main = Start-Ssh $forwards
         }
         if (-not $Token) { $Token = Get-HubToken }
+        Update-Peer
         if ($Token) {
             $report = ($Fwd.GetEnumerator() | ForEach-Object { "$($_.Key) $($_.Value.State) $($_.Value.Detail)" }) -join "`n"
             try {
@@ -112,5 +148,6 @@ try {
     }
 } finally {
     foreach ($f in $Fwd.Values) { if ($f.Proc -and -not $f.Proc.HasExited) { Stop-Process -Id $f.Proc.Id -Force -ErrorAction SilentlyContinue } }
+    if ($PeerProc -and -not $PeerProc.HasExited) { Stop-Process -Id $PeerProc.Id -Force -ErrorAction SilentlyContinue }
     if ($Main -and -not $Main.HasExited) { Stop-Process -Id $Main.Id -Force -ErrorAction SilentlyContinue }
 }

@@ -68,6 +68,10 @@ button .key { margin-left: 4px; }
 .shown-side .more { font-style: italic; }
 .shown-side a.sf { display: block; text-decoration: none; }
 .badge { font-size: 10.5px; padding: 0 5px; border-radius: 4px; }
+/* Machine of a session on another hub (peer), e.g. "laptop". */
+.hubtag { font-size: 10px; padding: 0 4px; margin-right: 5px; border-radius: 3px; border: 1px solid var(--dim); color: var(--dim); vertical-align: 1px; }
+#fx-hub { font-size: 11px; padding: 1px 6px; }
+.hub-off { color: var(--dim); font-size: 11.5px; padding: 6px 8px; font-style: italic; }
 .badge.waiting { background: var(--waiting); color: #1b1300; }
 .badge.idle { background: color-mix(in srgb, var(--idle) 25%, transparent); color: var(--idle); }
 

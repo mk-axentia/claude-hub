@@ -3,6 +3,7 @@ mod history;
 mod hook;
 mod issues;
 mod paths;
+mod peers;
 mod ports;
 mod prs;
 // The session backend: tmux on Linux, a ConPTY holder process per session on Windows.

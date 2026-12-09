@@ -3,6 +3,12 @@
 # local port, e.g. 80 for http://claude.localhost (ports below 1024 need privileges here).
 # Also runs the forwards requested on the hub's Ports page; the hub token comes from
 # $CLAUDE_HUB_TOKEN or is read from the host over ssh.
+#
+# A hub running here too (e.g. in WSL) can show up in the host's hub: CLAUDE_HUB_PEER=<name>:<port>
+# (its CLAUDE_HUB_PORT, not 1820) reverse-forwards the same port on the host to it and registers
+# it there with this machine's hub token. With CLAUDE_HUB_PEER_ONLY=1 the script does only that,
+# e.g. in WSL with mirrored networking next to hub-tunnel.ps1, which already forwards the hub:
+#   CLAUDE_HUB_PEER=wsl:1831 CLAUDE_HUB_PEER_ONLY=1 deploy/hub-tunnel.sh
 HOST=${1:-kallerx}; PORT=${2:-1820}; WEB=${3:-}; POLL=3
 OPTS=(-N -o BatchMode=yes -o ServerAliveInterval=5 -o ServerAliveCountMax=2
       -o ExitOnForwardFailure=yes -o ConnectTimeout=5)
@@ -47,14 +53,35 @@ update() {
 
 report() { for f in "$DIR"/[0-9]*.state; do [ -f "$f" ] && echo "$(basename "$f" .state) $(cat "$f")"; done; }
 
+PEER=${CLAUDE_HUB_PEER:-}; PEER_ONLY=${CLAUDE_HUB_PEER_ONLY:-}
+PEER_NAME=${PEER%%:*}; PEER_PORT=${PEER##*:}; REGISTERED=; PEER_RETRY=0
+
+# Reverse-forward the local hub to the host and register it there (see the top of the file).
+peer() {
+  [ -n "$PEER" ] && listening "$PEER_PORT" || return
+  if ! alive peer; then
+    # It exited: the host may still hold the port from the last connection, so wait a little.
+    if [ -f "$DIR/peer.pid" ]; then rm -f "$DIR/peer.pid"; PEER_RETRY=$(( $(date +%s) + 10 )); fi
+    [ "$(date +%s)" -lt "$PEER_RETRY" ] && return
+    start peer -R "127.0.0.1:$PEER_PORT:127.0.0.1:$PEER_PORT"; REGISTERED=
+  fi
+  [ -n "$REGISTERED" ] || [ -z "$TOKEN" ] && return
+  local own; own=$(cat ~/.config/claude-hub/token 2>/dev/null) || return
+  code=$(printf '{"name":"%s","port":%s,"token":"%s"}' "$PEER_NAME" "$PEER_PORT" "$own" | curl -sS -m 5 -o /dev/null -w '%{http_code}' \
+    -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' --data-binary @- "http://127.0.0.1:$PORT/api/peers" 2>/dev/null)
+  [ "$code" = 204 ] && REGISTERED=1
+}
+
 TOKEN=${CLAUDE_HUB_TOKEN:-}
 while :; do
+  [ -n "$TOKEN" ] || TOKEN=$(ssh -o BatchMode=yes -o ConnectTimeout=5 "$HOST" 'cat ~/.config/claude-hub/token' 2>/dev/null)
+  peer
+  if [ -n "$PEER_ONLY" ]; then sleep "$POLL"; continue; fi
   if ! alive main; then
     set -- -L "$PORT:127.0.0.1:$PORT"
     [ -n "$WEB" ] && set -- "$@" -L "127.0.0.1:$WEB:127.0.0.1:$PORT"
     start main "$@"
   fi
-  [ -n "$TOKEN" ] || TOKEN=$(ssh -o BatchMode=yes -o ConnectTimeout=5 "$HOST" 'cat ~/.config/claude-hub/token' 2>/dev/null)
   if [ -n "$TOKEN" ]; then
     code=$(report | curl -sS -m 5 -o "$DIR/resp" -w '%{http_code}' -H "Authorization: Bearer $TOKEN" \
       -H 'Content-Type: text/plain' --data-binary @- "http://127.0.0.1:$PORT/api/forwards/sync" 2>/dev/null)

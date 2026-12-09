@@ -12,6 +12,19 @@ const terms = new Map(); // id -> { id, term, fit, el, ws, retry, timer }
 const lastStatus = new Map();
 const unseen = new Set();
 
+// Sessions of other hubs (see the server's peers.rs) have ids "<hub>:<id>"; requests for them
+// go through this hub, with ?hub=<name> where the path has no session id.
+/** Hub of session `id`: '' for this hub. */
+function hubOf(id) { return id?.includes(':') ? id.slice(0, id.indexOf(':')) : ''; }
+/** The session's id on its own hub. */
+function rawId(id) { return id.slice(id.indexOf(':') + 1); }
+/** host, home, platform, access, default_cwd of hub `hub`. */
+function hubInfo(hub) { return (hub && state.hubs?.find((h) => h.name === hub)) || (hub ? {} : state); }
+/** `path` sent to hub `hub`. */
+function onHub(path, hub) { return hub ? `${path}${path.includes('?') ? '&' : '?'}hub=${encodeURIComponent(hub)}` : path; }
+/** Session id on this page for id `id` returned by hub `hub`. */
+function hubId(id, hub) { return hub ? `${hub}:${id}` : id; }
+
 function localStorageGet(k) { try { return localStorage.getItem('hub.' + k); } catch { return null; } }
 function localStorageSet(k, v) { try { localStorage.setItem('hub.' + k, v); } catch { } }
 
@@ -22,8 +35,8 @@ function connectEvents() {
   ws.onopen = () => $('#conn').classList.add('ok');
   ws.onmessage = (e) => {
     const msg = JSON.parse(e.data);
-    if (msg.open) { openFor(msg.open.session, msg.open.path, msg.open.dir); return; }
-    if (msg.code) { codeRequest(msg.code.path); return; }
+    if (msg.open) { openFor(msg.open.session, msg.open.path, msg.open.dir, msg.open.hub); return; }
+    if (msg.code) { codeRequest(msg.code.path, msg.code.hub); return; }
     if (msg.copy) { onCopy(msg.copy); return; }
     checkBuild(msg.build);
     state = msg;
@@ -60,7 +73,7 @@ document.addEventListener('visibilitychange', () => { if (document.hidden && !$(
 let listOrder = [];  // session ids as last shown in the list
 
 function onState() {
-  $('#host').textContent = state.host || 'hub';
+  $('#host').textContent = [state.host || 'hub', ...(state.hubs || []).filter((h) => h.online).map((h) => h.name)].join(' + ');
   if (firstState) initCopySeen();
   const ids = new Set(state.sessions.map((s) => s.id));
   let answered = false;
@@ -142,7 +155,7 @@ async function attention(s, what, away) {
 
 function cleanTitle(s) {
   const t = (s.title || '').replace(/^[^\p{L}\p{N}]+/u, '').trim();
-  if (!t || t === state.host || /^claude code$/i.test(t) || t === s.command) return '';
+  if (!t || t === hubInfo(s.hub).host || /^claude code$/i.test(t) || t === s.command) return '';
   return t;
 }
 
@@ -193,7 +206,7 @@ function render() {
     },
       el('span', { class: `dot ${s.kind} ${s.status}` }),
       el('div', { class: 'txt' },
-        el('div', { class: 'name', ondblclick: (e) => { e.stopPropagation(); rename(s); } }, s.name,
+        el('div', { class: 'name', ondblclick: (e) => { e.stopPropagation(); rename(s); } }, s.hub ? el('span', { class: 'hubtag', title: `On ${s.hub}` }, s.hub) : null, s.name,
           s.id !== current && shown(s.id).length ? el('span', { class: 'clip', title: 'Files shown in this session' }, ` 📎${shown(s.id).length}`) : '',
           ...(s.id !== current ? linkCounts(s.links) : []),
           s.id !== current && pendingCopy(s.id) ? el('span', { class: 'clip copy-wait', title: 'Text to copy is waiting: switch to this session to see it' }, ' ⧉') : ''),
@@ -215,6 +228,9 @@ function render() {
   };
   if (claude.length) { list.append(el('div', { class: 'group' }, 'Claude')); claude.forEach(row); }
   if (shells.length) { list.append(el('div', { class: 'group' }, 'Shells')); shells.forEach(row); }
+  for (const h of (state.hubs || []).filter((x) => !x.online)) {
+    list.append(el('div', { class: 'hub-off', title: 'Its sessions show again when it reconnects' }, `${h.name} offline`));
+  }
 
   const ended = $('#ended');
   ended.replaceChildren();
@@ -224,7 +240,7 @@ function render() {
     const title = (e.title || '').replace(/^[^\p{L}\p{N}]+/u, '');
     ended.append(el('div', { class: 'item', title: `${e.cwd}\n${e.claude_sid}` },
       el('div', { class: 'txt' },
-        el('div', { class: 'name' }, e.name),
+        el('div', { class: 'name' }, e.hub ? el('span', { class: 'hubtag' }, e.hub) : null, e.name),
         el('div', { class: 'sub' }, `${title ? title + ' · ' : ''}${e.cwd} · ${age(e.ended)}`)),
       el('button', { title: 'claude --resume in a new hub session', onclick: () => resume(e) }, 'Resume'),
       el('button', { class: 'icon', title: 'Forget', onclick: () => forget(e) }, '×'),
@@ -412,8 +428,9 @@ async function toggleShell() {
   }
   if (!sh) {
     try {
-      const { id } = await api('POST', '/api/sessions', { kind: 'shell', cwd: s.cwd, name: `${s.name} shell`, parent: s.id });
-      await waitFor(id);
+      const hub = hubOf(s.id);
+      const { id } = await api('POST', '/api/sessions', { kind: 'shell', cwd: s.cwd, name: `${s.name} shell`, parent: rawId(s.id) }, hub);
+      await waitFor(hubId(id, hub));
       sh = companion(s.id);
     } catch (err) { toast(`Shell failed: ${err.message}`, true); return; }
   }
@@ -673,8 +690,8 @@ document.addEventListener('keydown', (e) => {
 
 // ------------------------------------------------------------ actions
 
-async function api(method, path, body) {
-  const r = await fetch(path, {
+async function api(method, path, body, hub) {
+  const r = await fetch(onHub(path, hub), {
     method,
     headers: body ? { 'Content-Type': 'application/json' } : {},
     body: body ? JSON.stringify(body) : undefined,
@@ -683,10 +700,10 @@ async function api(method, path, body) {
   return r.status === 204 ? null : r.json();
 }
 
-async function create(body) {
-  const { id } = await api('POST', '/api/sessions', body);
-  await waitFor(id);
-  select(id);
+async function create(body, hub) {
+  const { id } = await api('POST', '/api/sessions', body, hub);
+  await waitFor(hubId(id, hub));
+  select(hubId(id, hub));
 }
 
 function waitFor(id) {
@@ -739,12 +756,12 @@ async function kill(s) {
 }
 
 async function resume(e) {
-  try { await create({ kind: 'claude', cwd: e.cwd, name: e.name, resume: e.claude_sid }); }
+  try { await create({ kind: 'claude', cwd: e.cwd, name: e.name, resume: e.claude_sid }, e.hub); }
   catch (err) { toast(err.message, true); }
 }
 
 async function forget(e) {
-  await api('DELETE', `/api/ended/${encodeURIComponent(e.claude_sid)}`);
+  await api('DELETE', `/api/ended/${encodeURIComponent(e.claude_sid)}`, undefined, e.hub);
 }
 
 // ------------------------------------------------------------ new-session dialog
@@ -752,33 +769,61 @@ async function forget(e) {
 const dlg = $('#dlg');
 let convTimer = null;
 
-// The cwd the new-session dialog would suggest: the current session's, else the last used.
-function defaultCwd() {
-  const cur = state.sessions.find((s) => s.id === current);
+// The cwd the new-session dialog would suggest on hub `hub`: the current session's when it is
+// on that hub, else the last used there.
+function defaultCwd(hub = hubOf(current)) {
+  const cur = state.sessions.find((s) => s.id === current && hubOf(s.id) === hub);
   // Claude Code never remembers trust for ~ itself, so default to a trusted subfolder.
-  const prev = cur?.cwd || localStorageGet('lastCwd');
-  return !prev || prev === '~' ? (state.default_cwd || '~/hub') : prev;
+  const prev = cur?.cwd || localStorageGet(hub ? `lastCwd.${hub}` : 'lastCwd');
+  return !prev || prev === '~' ? (hubInfo(hub).default_cwd || '~/hub') : prev;
 }
 
 async function quickClaude() {
-  try { await create({ kind: 'claude', cwd: defaultCwd(), name: '' }); }
+  const hub = hubOf(current);
+  try { await create({ kind: 'claude', cwd: defaultCwd(hub), name: '' }, hub); }
   catch (err) { toast(err.message, true); }
+}
+
+/** Hub picked in the new-session dialog. */
+function dlgHub() { return $('#f-hub').value; }
+
+/** Hub choices in the new-session dialog (only when other hubs are connected). */
+function hubChoices(selected) {
+  const online = (state.hubs || []).filter((h) => h.online);
+  $('#f-hub-row').hidden = !online.length;
+  $('#f-hub').replaceChildren(
+    el('option', { value: '' }, state.host || 'this hub'),
+    ...online.map((h) => el('option', { value: h.name }, h.host && h.host !== h.name ? `${h.name} (${h.host})` : h.name)));
+  $('#f-hub').value = online.some((h) => h.name === selected) ? selected : '';
+}
+
+async function loadDirs() {
+  const hub = dlgHub();
+  try {
+    const dirs = await api('GET', '/api/dirs', undefined, hub);
+    if (dlgHub() === hub) $('#dirs').replaceChildren(...dirs.map((d) => el('option', { value: d })));
+  } catch { }
 }
 
 async function openDialog(kind) {
   dlg.querySelector(`input[name=kind][value=${kind}]`).checked = true;
   dlg.classList.toggle('shell', kind === 'shell');
-  $('#f-cwd').value = defaultCwd();
+  hubChoices(hubOf(current));
+  $('#f-cwd').value = defaultCwd(dlgHub());
   $('#f-name').value = '';
   $('#dlg-err').textContent = '';
   dlg.showModal();
   $('#f-cwd').select();
   loadConversations();
-  try {
-    const dirs = await api('GET', '/api/dirs');
-    $('#dirs').replaceChildren(...dirs.map((d) => el('option', { value: d })));
-  } catch { }
+  loadDirs();
 }
+
+$('#f-hub').addEventListener('change', () => {
+  $('#f-cwd').value = defaultCwd(dlgHub());
+  $('#dirs').replaceChildren();
+  loadConversations();
+  loadDirs();
+});
 
 async function loadConversations() {
   const sel = $('#f-conv');
@@ -787,8 +832,9 @@ async function loadConversations() {
   const cwd = $('#f-cwd').value.trim();
   if (!cwd) return;
   try {
-    const list = await api('GET', `/api/history?cwd=${encodeURIComponent(cwd)}`);
-    if ($('#f-cwd').value.trim() !== cwd) return;
+    const hub = dlgHub();
+    const list = await api('GET', `/api/history?cwd=${encodeURIComponent(cwd)}`, undefined, hub);
+    if ($('#f-cwd').value.trim() !== cwd || dlgHub() !== hub) return;
     const live = new Set(state.sessions.map((s) => s.claude_sid));
     sel.append(...list.map((c) => el('option', { value: c.sid },
       `${live.has(c.sid) ? '● ' : ''}${age(c.modified)} — ${c.title}`)));
@@ -807,15 +853,16 @@ $('#dlg-form').addEventListener('submit', async (e) => {
   if (e.submitter?.value !== 'ok') return;
   e.preventDefault();
   const kind = dlg.querySelector('input[name=kind]:checked').value;
-  const cwd = $('#f-cwd').value.trim() || state.default_cwd || '~/hub';
+  const hub = dlgHub();
+  const cwd = $('#f-cwd').value.trim() || hubInfo(hub).default_cwd || '~/hub';
   const conv = $('#f-conv').value;
   const body = { kind, cwd, name: $('#f-name').value.trim() };
   if (kind === 'claude' && conv === '@continue') body.cont = true;
   else if (kind === 'claude' && conv) body.resume = conv;
   $('#dlg-ok').disabled = true;
   try {
-    await create(body);
-    localStorageSet('lastCwd', cwd);
+    await create(body, hub);
+    localStorageSet(hub ? `lastCwd.${hub}` : 'lastCwd', cwd);
     dlg.close();
   } catch (err) {
     $('#dlg-err').textContent = err.message;
@@ -859,11 +906,12 @@ const PREVIEWABLE = `${IMAGE}|pdf|html?|${VIDEO}|${AUDIO}|${DOC}`;
 const FILE_RE = new RegExp(String.raw`[a-z]:[\\/](?:[\w.@%+~-]+[\\/])*[\w.@%+~-]+\.(?:${PREVIEWABLE})\b|(?:~|\.{1,2})?(?:/[\w.@%+~-]+)+\.(?:${PREVIEWABLE})\b|[\w.@%+-]+(?:[\\/][\w.@%+~-]+)*\.(?:${PREVIEWABLE})\b`, 'gi');
 
 /** Paths with `/` separators (the server accepts both; names are split on `/`). */
-function slashes(path) {
-  return state.platform === 'windows' ? path.replace(/\\/g, '/') : path;
+function slashes(path, hub = '') {
+  return hubInfo(hub).platform === 'windows' ? path.replace(/\\/g, '/') : path;
 }
 
 // The side panel is per session: what is open (persisted across reloads) and the preview history.
+// A session's files are on its hub (hubOf(session id)).
 const panels = JSON.parse(localStorageGet('panels') || '{}'); // session id -> {mode, path, cwd, dir}
 const pvHist = new Map(); // session id -> {list, index}
 let panelFor; // session whose panel is on screen
@@ -885,27 +933,29 @@ function restorePanel() {
   const p = panels[current || ''];
   const h = pvh();
   if (p?.mode === 'view') {
-    if (!h.list.length) pushPreview(h, p.path, p.cwd);
+    if (!h.list.length) pushPreview(h, p.path, p.cwd, hubOf(current));
     showPreview();
   } else if (p?.mode === 'list') showShown();
   else hidePanel();
 }
 
-/** `claude-hub open` from session `sid`: show it if that session is on screen, else keep it for later. */
-function openFor(sid, path, dir) {
+/** `claude-hub open` from session `sid` (on hub `hub`): show it if that session is on screen, else keep it for later. */
+function openFor(sid, path, dir, hub = '') {
   if (sid && sid !== current) {
     if (dir) savePanel({ dir: path }, sid); // the Files page opens there next time
-    else { pushPreview(pvh(sid), path); savePanel({ mode: 'view', path, cwd: undefined }, sid); }
+    else { pushPreview(pvh(sid), path, undefined, hubOf(sid)); savePanel({ mode: 'view', path, cwd: undefined }, sid); }
     return;
   }
+  // Without a session (run outside the hub's sessions): only when it is from the current session's hub.
+  if (!sid && hub !== hubOf(current)) return;
   if (dir) showFiles(path); else preview(path);
 }
 
-function pushPreview(h, path, cwd) {
-  const url = fileUrl(path, cwd);
+function pushPreview(h, path, cwd, hub) {
+  const url = fileUrl(path, cwd, 'file', hub);
   const existing = h.list.findIndex((x) => x.url === url);
   if (existing >= 0) h.list.splice(existing, 1);
-  h.list.push({ path, url, cwd });
+  h.list.push({ path, url, cwd, hub });
   if (h.list.length > 50) h.list.shift();
   h.index = h.list.length - 1;
 }
@@ -914,9 +964,10 @@ function sessionCwd(id) {
   return state.sessions.find((s) => s.id === id)?.cwd || '~';
 }
 
-function fileUrl(path, cwd, api = 'file') {
+function fileUrl(path, cwd, api = 'file', hub = '') {
   const q = new URLSearchParams({ path });
   if (cwd) q.set('cwd', cwd);
+  if (hub) q.set('hub', hub);
   return `/api/${api}?${q}`;
 }
 
@@ -946,7 +997,7 @@ function fileLinks(t) {
           range: { start: { x: start + 1, y }, end: { x: end + 1, y } },
           text: m[0],
           decorations: { underline: true, pointerCursor: true },
-          activate: (ev, txt) => preview(slashes(txt), sessionCwd(t.id)),
+          activate: (ev, txt) => preview(slashes(txt, hubOf(t.id)), sessionCwd(t.id)),
         });
       }
       callback(links.length ? links : undefined);
@@ -955,7 +1006,7 @@ function fileLinks(t) {
 }
 
 function preview(path, cwd) {
-  pushPreview(pvh(), path, cwd);
+  pushPreview(pvh(), path, cwd, hubOf(current));
   showPreview();
 }
 
@@ -968,14 +1019,14 @@ function showPreview() {
   $('#pv-name').textContent = h.path.split('/').pop();
   $('#pv-name').title = h.path;
   $('#pv-pos').textContent = `${index + 1}/${list.length}`;
-  $('#pv-tab').href = showFile($('#pv-body'), h.path, h.cwd);
+  $('#pv-tab').href = showFile($('#pv-body'), h.path, h.cwd, h.hub);
   fitCurrent();
   render();
 }
 
-/** Render file `path` into `body`; returns the URL for opening it in a new tab. */
-function showFile(body, path, cwd) {
-  const src = `${fileUrl(path, cwd)}&t=${Date.now()}`;
+/** Render file `path` (on hub `hub`) into `body`; returns the URL for opening it in a new tab. */
+function showFile(body, path, cwd, hub = '') {
+  const src = `${fileUrl(path, cwd, 'file', hub)}&t=${Date.now()}`;
   const ext = (path.split('.').pop() || '').toLowerCase();
   const is = (group) => new RegExp(`^(${group})$`).test(ext);
   let node;
@@ -993,7 +1044,7 @@ function showFile(body, path, cwd) {
     node = el('iframe', { src, sandbox: 'allow-scripts allow-popups' });
   } else {
     // Markdown, text, code, data (and anything else): rendered server-side, no scripts.
-    tab = `${fileUrl(path, cwd, 'view')}&t=${Date.now()}`;
+    tab = `${fileUrl(path, cwd, 'view', hub)}&t=${Date.now()}`;
     node = el('iframe', { src: tab, class: 'doc', sandbox: 'allow-same-origin allow-popups allow-popups-to-escape-sandbox' });
   }
   body.replaceChildren(node);
@@ -1035,7 +1086,7 @@ function shownList(id) {
   const open = !$('#preview').hidden && !$('#pv-view').hidden && !$('#pv-list').classList.contains('on') ? pvh().list[pvh().index]?.path : null;
   const box = el('div', { class: 'shown-side' }, ...items.slice(0, SHOWN_MAX).map((it) => el('div', {
     class: `sf${it.path === open ? ' on' : ''}`,
-    title: `${it.path.replace(state.home, '~')}\nshown: ${age(it.at)}`,
+    title: `${it.path.replace(hubInfo(hubOf(id)).home, '~')}\nshown: ${age(it.at)}`,
     onclick: () => preview(it.path),
   }, it.path.split('/').pop())));
   if (items.length > SHOWN_MAX) box.append(el('div', { class: 'sf more', onclick: showShown }, `all ${items.length}…`));
@@ -1106,13 +1157,13 @@ function showShown() {
     class: 'row-f', title: it.path, onclick: () => preview(it.path),
   },
   el('span', { class: 'nm' }, it.path.split('/').pop()),
-  el('span', { class: 'meta' }, `${it.path.replace(/\/[^/]*$/, '').replace(state.home, '~')} · ${age(it.at)}`)))));
+  el('span', { class: 'meta' }, `${it.path.replace(/\/[^/]*$/, '').replace(hubInfo(hubOf(current)).home, '~')} · ${age(it.at)}`)))));
 }
 $('#pv-list').onclick = () => ($('#pv-list').classList.contains('on') && pvh().list.length ? showPreview() : showShown());
 
 // ------------------------------------------------------------ Files page
 
-const fx = { path: '', sel: 0, hidden: localStorageGet('fxHidden') === '1' };
+const fx = { path: '', hub: '', sel: 0, hidden: localStorageGet('fxHidden') === '1' };
 
 function toggleFiles() {
   if (page === 'files') closePage(); else showFiles(filesDir());
@@ -1128,12 +1179,13 @@ function filesDir() {
 /** Full-screen Files page listing folder `path`. */
 async function showFiles(path) {
   const id = current || '';
+  const hub = hubOf(id);
   openPage('files');
   const list = $('#fx-list');
   list.focus();
   let data;
   try {
-    const r = await fetch(`/api/ls?${new URLSearchParams({ path })}`);
+    const r = await fetch(onHub(`/api/ls?${new URLSearchParams({ path })}`, hub));
     if (!r.ok) throw new Error(await r.text());
     data = await r.json();
   } catch (err) {
@@ -1142,6 +1194,10 @@ async function showFiles(path) {
     return;
   }
   if (id !== (current || '') || page !== 'files') return; // moved on meanwhile
+  if (fx.hub !== hub) { fx.path = ''; fx.shownPath = undefined; }
+  fx.hub = hub;
+  $('#fx-hub').textContent = hub;
+  $('#fx-hub').hidden = !hub;
   const from = fx.path.startsWith(data.path) ? fx.path.slice(data.path.replace(/\/$/, '').length + 1).split('/')[0] : '';
   fx.path = data.path;
   savePanel({ dir: data.path }, id);
@@ -1158,7 +1214,7 @@ async function showFiles(path) {
   el('span', { class: 'ico' }, e.dir ? '▸' : '·'),
   el('span', { class: 'nm' }, e.name + (e.dir ? '/' : '')),
   el('span', { class: 'meta' }, e.dir ? '' : size(e.size)),
-  el('button', { class: 'icon vs', title: 'Open in VS Code', onclick: (ev) => { ev.stopPropagation(); openInCode(join(e.name)); } }, '⧉'),
+  el('button', { class: 'icon vs', title: 'Open in VS Code', onclick: (ev) => { ev.stopPropagation(); openInCode(join(e.name), undefined, hub); } }, '⧉'),
   )));
   if (!entries.length) list.append(el('div', { class: 'msg' }, 'Empty folder'));
   list.scrollTop = 0;
@@ -1187,7 +1243,7 @@ function fxPreview(e) {
   pane.toggleAttribute('data-empty', !file);
   $('#fx-name').textContent = e ? e.name + (e.dir ? '/' : '') : '';
   $('#fx-name').title = e?.path || '';
-  if (file) $('#fx-tab').href = showFile($('#fx-body'), e.path);
+  if (file) $('#fx-tab').href = showFile($('#fx-body'), e.path, undefined, fx.hub);
   else $('#fx-body').replaceChildren(el('div', { class: 'msg' }, e ? 'Folder · Enter to open' : 'Nothing selected'));
 }
 
@@ -1209,7 +1265,7 @@ function fxKey(e) {
 async function openFile(path) {
   closePage();
   if (!current) { preview(path); return; }
-  try { await api('POST', '/api/open', { path, session: current }); } catch (err) { toast(err.message, true); }
+  try { await api('POST', '/api/open', { path, session: rawId(current) }, hubOf(current)); } catch (err) { toast(err.message, true); }
 }
 
 function size(n) {
@@ -1229,9 +1285,9 @@ document.addEventListener('keydown', (e) => {
   if (fxKey(e)) e.preventDefault();
 });
 $('#fx-show').onclick = () => { if (fx.shownPath) openFile(fx.shownPath); };
-$('#fx-pv-code').onclick = () => { if (fx.shownPath) openInCode(fx.shownPath); };
-$('#fx-code').onclick = (e) => { if (e.shiftKey && state.access !== 'local') askSshHost(); else openInCode(fx.path); };
-$('#pv-code').onclick = () => { const { list, index } = pvh(); const h = list[index]; if (h) openInCode(h.path, h.cwd); };
+$('#fx-pv-code').onclick = () => { if (fx.shownPath) openInCode(fx.shownPath, undefined, fx.hub); };
+$('#fx-code').onclick = (e) => { if (e.shiftKey && hubInfo(fx.hub).access !== 'local') askSshHost(fx.hub); else openInCode(fx.path, undefined, fx.hub); };
+$('#pv-code').onclick = () => { const { list, index } = pvh(); const h = list[index]; if (h) openInCode(h.path, h.cwd, h.hub); };
 
 // ------------------------------------------------------------ open pull requests
 
@@ -1658,38 +1714,39 @@ loadPorts();
 
 // ------------------------------------------------------------ VS Code (Remote-SSH)
 
-function sshHost() {
-  return localStorageGet('sshHost') || state.host || 'localhost';
+function sshHost(hub = '') {
+  return localStorageGet(hub ? `sshHost.${hub}` : 'sshHost') || hubInfo(hub).host || 'localhost';
 }
 
-async function askSshHost() {
-  const h = await ask({ title: 'VS Code SSH host', text: 'Host alias in your ~/.ssh/config that Remote-SSH uses for this machine.', value: sshHost(), ok: 'Save' });
-  if (h && h.trim()) localStorageSet('sshHost', h.trim());
+async function askSshHost(hub = '') {
+  const h = await ask({ title: 'VS Code SSH host', text: `Host alias in your ~/.ssh/config that Remote-SSH uses for ${hub || 'this machine'}.`, value: sshHost(hub), ok: 'Save' });
+  if (h && h.trim()) localStorageSet(hub ? `sshHost.${hub}` : 'sshHost', h.trim());
 }
 
-function codeUri(path, cwd) {
+function codeUri(path, cwd, hub = '') {
+  const info = hubInfo(hub);
   // The browser runs elsewhere, so ~ is expanded with the hub's home directory.
-  const abs = (x) => (x.startsWith('~') ? state.home + x.slice(1) : x);
+  const abs = (x) => (x.startsWith('~') ? info.home + x.slice(1) : x);
   const isAbs = (x) => x.startsWith('/') || /^[a-z]:\//i.test(x);
-  let p = slashes(abs(path));
-  if (!isAbs(p)) p = `${slashes(abs(cwd || fx.path || '~')).replace(/\/$/, '')}/${p}`;
+  let p = slashes(abs(path), hub);
+  if (!isAbs(p)) p = `${slashes(abs(cwd || fx.path || '~'), hub).replace(/\/$/, '')}/${p}`;
   // URI paths start with / (Windows paths too: /C:/x).
   if (!p.startsWith('/')) p = `/${p}`;
   // A browser on the hub's machine opens the path locally, else through Remote-SSH.
-  if (state.access === 'local') return `vscode://file${encodeURI(p)}`;
-  return `vscode://vscode-remote/ssh-remote+${encodeURIComponent(sshHost())}${encodeURI(p)}`;
+  if (info.access === 'local') return `vscode://file${encodeURI(p)}`;
+  return `vscode://vscode-remote/ssh-remote+${encodeURIComponent(sshHost(hub))}${encodeURI(p)}`;
 }
 
-function openInCode(path, cwd) {
-  const a = el('a', { href: codeUri(path, cwd) });
+function openInCode(path, cwd, hub = '') {
+  const a = el('a', { href: codeUri(path, cwd, hub) });
   a.click();
 }
 
-/** `claude-hub code <dir>` from a session: launch directly if allowed, else offer a button. */
-function codeRequest(path) {
-  if (navigator.userActivation?.isActive && document.hasFocus()) { openInCode(path); return; }
+/** `claude-hub code <dir>` from a session (on hub `hub`): launch directly if allowed, else offer a button. */
+function codeRequest(path, hub = '') {
+  if (navigator.userActivation?.isActive && document.hasFocus()) { openInCode(path, undefined, hub); return; }
   const name = path.split('/').filter(Boolean).pop() || path;
-  toastAction(`Open ${name} in VS Code?`, 'Open', () => openInCode(path), 30000);
+  toastAction(`Open ${name} in VS Code?`, 'Open', () => openInCode(path, undefined, hub), 30000);
 }
 
 function fitCurrent() {
@@ -1758,7 +1815,7 @@ async function uploadFiles(files) {
     const name = f.name && f.name !== 'image.png' ? f.name : `pasted.${(f.type.split('/')[1] || 'bin').replace('jpeg', 'jpg')}`;
     toast(`Uploading ${name}…`);
     try {
-      const r = await fetch(`/api/upload?name=${encodeURIComponent(name)}`, { method: 'POST', body: f });
+      const r = await fetch(onHub(`/api/upload?name=${encodeURIComponent(name)}`, hubOf(current)), { method: 'POST', body: f });
       if (!r.ok) throw new Error(await r.text());
       paths.push((await r.json()).path);
     } catch (err) {
