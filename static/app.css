@@ -55,6 +55,7 @@ aside header { display: flex; align-items: center; gap: 8px; padding: 10px 12px;
 .item:hover .sh, .item .sh.has { visibility: visible; }
 .item .sh.has { color: var(--idle); }
 .item .clip { color: var(--dim); font-size: 11px; font-weight: 400; }
+.item .clip.copy-wait { color: var(--waiting); }
 .shown-side { margin: 0 0 4px 26px; padding-left: 8px; border-left: 1px solid var(--active); }
 .shown-side .sf { padding: 2px 6px; border-radius: 4px; cursor: pointer; color: var(--dim); font-size: 12px;
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

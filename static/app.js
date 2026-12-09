@@ -22,7 +22,7 @@ function connectEvents() {
     const msg = JSON.parse(e.data);
     if (msg.open) { openFor(msg.open.session, msg.open.path, msg.open.dir); return; }
     if (msg.code) { codeRequest(msg.code.path); return; }
-    if (msg.copy) { showCopy(msg.copy.text, msg.copy.session); return; }
+    if (msg.copy) { onCopy(msg.copy); return; }
     checkBuild(msg.build);
     state = msg;
     onState();
@@ -59,6 +59,7 @@ let listOrder = [];  // session ids as last shown in the list
 
 function onState() {
   $('#host').textContent = state.host || 'hub';
+  if (firstState) initCopySeen();
   const ids = new Set(state.sessions.map((s) => s.id));
   let answered = false;
   for (const s of state.sessions) {
@@ -192,7 +193,8 @@ function render() {
       el('div', { class: 'txt' },
         el('div', { class: 'name', ondblclick: (e) => { e.stopPropagation(); rename(s); } }, s.name,
           s.id !== current && shown(s.id).length ? el('span', { class: 'clip', title: 'Files shown in this session' }, ` 📎${shown(s.id).length}`) : '',
-          ...(s.id !== current ? linkCounts(s.links) : [])),
+          ...(s.id !== current ? linkCounts(s.links) : []),
+          s.id !== current && pendingCopy(s.id) ? el('span', { class: 'clip copy-wait', title: 'Text to copy is waiting: switch to this session to see it' }, ' ⧉') : ''),
         el('div', { class: 'sub' }, sub)),
       el('div', { class: 'meta' },
         badge || el('span', { class: 'age' }, s.kind === 'claude' ? age(s.since) : ''),
@@ -207,6 +209,7 @@ function render() {
     list.append(item);
     if (s.id === current && shown(s.id).length) list.append(shownList(s.id));
     if (s.id === current && s.links?.length) list.append(linkList(s.links));
+    if (s.id === current && copies(s.id).length) list.append(copyList(s.id));
   };
   if (claude.length) { list.append(el('div', { class: 'group' }, 'Claude')); claude.forEach(row); }
   if (shells.length) { list.append(el('div', { class: 'group' }, 'Shells')); shells.forEach(row); }
@@ -343,6 +346,7 @@ function select(id) {
   if (window.matchMedia('(max-width: 760px)').matches) document.body.classList.add('side-hidden');
   t.term.focus();
   render();
+  showPendingCopy();
 }
 
 new ResizeObserver(() => {
@@ -491,6 +495,55 @@ $('#keys-btn').onclick = showKeys;
 $('#update-btn').onclick = hardReload;
 $('#reload-btn').onclick = hardReload;
 $('#keys').addEventListener('close', () => terms.get(current)?.term.focus());
+
+// `claude-hub copy` from a session you are not looking at waits until you switch to it.
+// copySeen: session id -> time of its newest copy popup already shown (survives reloads).
+const copySeen = JSON.parse(localStorageGet('copySeen') || '{}');
+
+function copies(id) {
+  return [...(state.copies?.[id] || [])].reverse();
+}
+
+function markCopySeen(id, at) {
+  if (!id || (copySeen[id] || 0) >= at) return;
+  copySeen[id] = at;
+  saveCopySeen();
+}
+
+function saveCopySeen() {
+  if (state.sessions) for (const k of Object.keys(copySeen)) if (!state.sessions.some((s) => s.id === k)) delete copySeen[k];
+  localStorageSet('copySeen', JSON.stringify(copySeen));
+}
+
+/** First state in this browser: copy popups from before it count as seen, so they do not pop up. */
+function initCopySeen() {
+  if (localStorageGet('copySeen') !== null) return;
+  for (const [id, list] of Object.entries(state.copies || {})) copySeen[id] = list[list.length - 1]?.at || 0;
+  saveCopySeen();
+}
+
+/** Newest copy popup of session `id` not shown yet, if any. */
+function pendingCopy(id) {
+  const c = copies(id)[0];
+  return c && c.at > (copySeen[id] || 0) ? c : null;
+}
+
+/** A copy popup arrived: show it when it comes from the current session, else let it wait. */
+function onCopy({ text, session, at }) {
+  if (!session || session === current) {
+    showCopy(text, session);
+    markCopySeen(session, at);
+  }
+  render();
+}
+
+/** Show the copy popup waiting for the current session, if any. */
+function showPendingCopy() {
+  const c = pendingCopy(current);
+  if (!c || $('#copy').open) return;
+  showCopy(c.text, current);
+  markCopySeen(current, c.at);
+}
 
 /** `claude-hub copy`: show the text with a Copy button (Esc or Copy closes it). */
 function showCopy(text, sid) {
@@ -971,6 +1024,17 @@ function shownList(id) {
     onclick: () => preview(it.path),
   }, it.path.split('/').pop())));
   if (items.length > SHOWN_MAX) box.append(el('div', { class: 'sf more', onclick: showShown }, `all ${items.length}…`));
+  return box;
+}
+
+/** Copy popups of the current session, newest first: click one to open it again. */
+function copyList(id) {
+  const items = copies(id);
+  const box = el('div', { class: 'shown-side' }, ...items.slice(0, SHOWN_MAX).map((c) => el('div', {
+    class: 'sf',
+    title: `${c.text.length > 400 ? c.text.slice(0, 400) + '…' : c.text}\n\ncopy popup: ${age(c.at)} (click to open again)`,
+    onclick: () => showCopy(c.text, id),
+  }, `⧉ ${c.text.trim().split('\n')[0] || '(empty)'}`)));
   return box;
 }
 

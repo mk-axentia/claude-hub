@@ -45,6 +45,10 @@ closing the browser does not affect the sessions; reopen the page and they are t
   drawer under that Claude session, started in its directory. Each Claude session
   has its own; Ctrl+` again focuses it / closes the drawer (the shell keeps running).
   It is not listed with the other shells and is closed when its Claude session ends.
+- Copy popups (`claude-hub copy`): shown right away only from the session you are on. One
+  from another session waits there (orange ⧉ next to its name) and opens when you switch to
+  it. The last 20 per session are listed under the current session in the sidebar; click one
+  to open it again.
 - Files: paths to images, PDF, HTML, Markdown, text/code, JSON, CSV/TSV, audio and
   video printed in a terminal are clickable and open in the preview panel (Markdown
   and text are rendered server-side). `claude-hub open <file|dir>` shows a file or a

@@ -53,6 +53,16 @@ struct Persisted {
     /// Files shown with `claude-hub open`, per hub session id (newest last).
     #[serde(default)]
     shown: std::collections::BTreeMap<String, Vec<Shown>>,
+    /// Texts popped up with `claude-hub copy`, per hub session id (newest last), so a popup
+    /// from a session in the background can wait for it and be opened again.
+    #[serde(default)]
+    copies: std::collections::BTreeMap<String, Vec<Copied>>,
+}
+
+#[derive(Serialize, Deserialize, Clone, PartialEq)]
+struct Copied {
+    text: String,
+    at: u64,
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq)]
@@ -367,6 +377,7 @@ async fn poll(app: App, tx: watch::Sender<Arc<String>>) {
             }
             p.ended.retain(|e| !live_sids.contains(e.claude_sid.as_str()));
             p.shown.retain(|id, _| ids.contains(id.as_str()));
+            p.copies.retain(|id, _| ids.contains(id.as_str()));
             p.ended.truncate(40);
             p.live = live
                 .iter()
@@ -384,7 +395,7 @@ async fn poll(app: App, tx: watch::Sender<Arc<String>>) {
             }
             serde_json::json!({
                 "build": build_id(), "host": host, "home": home, "platform": platform, "access": access, "default_cwd": default_cwd,
-                "sessions": live, "ended": p.ended, "shown": p.shown,
+                "sessions": live, "ended": p.ended, "shown": p.shown, "copies": p.copies,
             })
             .to_string()
         };
@@ -809,9 +820,21 @@ struct CopyReq {
     session: String,
 }
 
-/// `claude-hub copy`: show text in a popup with a Copy button.
+/// `claude-hub copy`: show text in a popup with a Copy button. Kept on the session (last 20),
+/// so the popup can wait until the user switches to it and be opened again later.
 async fn copy_text(State(app): State<App>, Json(req): Json<CopyReq>) -> Response {
-    let msg = serde_json::json!({ "copy": { "text": req.text, "session": req.session } });
+    let at = tmux::now_ms();
+    if !req.session.is_empty() {
+        let mut p = app.persisted.lock().unwrap();
+        let list = p.copies.entry(req.session.clone()).or_default();
+        list.push(Copied { text: req.text.clone(), at });
+        if list.len() > 20 {
+            list.remove(0);
+        }
+        save(&p);
+        app.kick.notify_one();
+    }
+    let msg = serde_json::json!({ "copy": { "text": req.text, "session": req.session, "at": at } });
     let delivered = app.opens.send(msg.to_string()).unwrap_or(0);
     Json(serde_json::json!({ "browsers": delivered })).into_response()
 }

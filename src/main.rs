@@ -143,7 +143,7 @@ fn copy(file: Option<&str>) -> anyhow::Result<()> {
     };
     let browsers = post("copy", serde_json::json!({ "text": text }))?;
     if browsers > 0 {
-        println!("copy popup shown in {browsers} browser window(s)");
+        println!("copy popup sent to {browsers} browser window(s); it opens when the user is on this session");
     }
     Ok(())
 }
