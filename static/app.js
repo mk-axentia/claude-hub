@@ -1708,28 +1708,27 @@ document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape' && !$('#preview').hidden && !$('#dlg').open && document.activeElement?.closest('#preview')) closePreview();
 });
 
-// Resizable preview width.
-{
-  const saved = localStorageGet('pvWidth');
-  if (saved) document.documentElement.style.setProperty('--pv-width', saved);
-  $('#pv-grip').addEventListener('pointerdown', (e) => {
+/** Drag `grip` to set CSS width variable `cssVar` (remembered as `key`); `width(x)` maps the pointer to a width. */
+function resizable(grip, cssVar, key, width) {
+  const saved = localStorageGet(key);
+  if (saved) document.documentElement.style.setProperty(cssVar, saved);
+  grip.addEventListener('pointerdown', (e) => {
     e.preventDefault();
     document.body.classList.add('resizing');
-    const move = (ev) => {
-      const w = Math.max(200, Math.min(window.innerWidth - 300, window.innerWidth - ev.clientX));
-      document.documentElement.style.setProperty('--pv-width', w + 'px');
-    };
+    const move = (ev) => document.documentElement.style.setProperty(cssVar, `${width(ev.clientX)}px`);
     const up = () => {
       document.body.classList.remove('resizing');
       window.removeEventListener('pointermove', move);
       window.removeEventListener('pointerup', up);
-      localStorageSet('pvWidth', getComputedStyle(document.documentElement).getPropertyValue('--pv-width'));
+      localStorageSet(key, getComputedStyle(document.documentElement).getPropertyValue(cssVar));
       fitCurrent();
     };
     window.addEventListener('pointermove', move);
     window.addEventListener('pointerup', up);
   });
 }
+resizable($('#pv-grip'), '--pv-width', 'pvWidth', (x) => Math.max(200, Math.min(window.innerWidth - 300, window.innerWidth - x)));
+resizable($('#side-grip'), '--side-width', 'sideWidth', (x) => Math.max(200, Math.min(window.innerWidth / 2, x)));
 
 let toastTimer = null;
 function toastAction(text, label, fn, ms) {
