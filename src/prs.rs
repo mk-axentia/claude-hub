@@ -77,6 +77,10 @@ pub fn run(cmd: &mut Command) -> anyhow::Result<Value> {
         let line = err.lines().rev().find(|l| l.contains("ERROR")).or_else(|| err.lines().rev().find(|l| !l.trim().is_empty()));
         anyhow::bail!("{}", line.unwrap_or("failed").trim());
     }
+    // az boards query prints nothing at all when no work item matches.
+    if out.stdout.iter().all(u8::is_ascii_whitespace) {
+        return Ok(Value::Null);
+    }
     Ok(serde_json::from_slice(&out.stdout)?)
 }
 
