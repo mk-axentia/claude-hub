@@ -274,6 +274,8 @@ body.page #preview { display: none; }
 @media (hover: none) { .items-list .go.new { visibility: visible; } }
 #prs-count, #issues-count { display: flex; gap: 6px; align-items: center; }
 .items-list .pr:hover { background: var(--hover); }
+.items-list .pr.sel { background: var(--active); box-shadow: inset 2px 0 var(--accent); }
+.items-list .pr.sel .go.new { visibility: visible; }
 .items-list .tag.state-active { border-color: var(--working); color: var(--working); }
 .items-list .tag.state-blocked { border-color: var(--err); color: var(--err); }
 .items-list .pr.draft .ti { color: var(--dim); }

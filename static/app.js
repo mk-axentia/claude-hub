@@ -478,6 +478,7 @@ const SHORTCUTS = [
     ['Alt+←', 'Close the side panel'],
     ['Esc', 'Close preview (when focused) or page'],
     ['↑ ↓ Enter Backspace', 'Files page: move (previews on the right), open folder, parent folder (also ← →, Home/End, PgUp/PgDn)'],
+    ['↑ ↓ Enter C R →', 'PR / work item pages: move, open in browser, new Claude session, Review (PRs), go to its session (also Home/End, PgUp/PgDn)'],
     ['F1 / Alt+?', 'This list'],
   ]],
   ['Terminal', [
@@ -1338,11 +1339,11 @@ function prRow(p) {
   const c = CHECKS[p.checks];
   const sessions = prSessions(p.url);
   const mark = p.source === 'github' ? '#' : '!';
-  const claudeBtn = el('button', { class: 'go new', title: 'New Claude session with this PR in its context, in its local checkout' }, 'Claude');
+  const claudeBtn = el('button', { class: 'go new claude', title: 'New Claude session with this PR in its context, in its local checkout' }, 'Claude');
   claudeBtn.onclick = (e) => { e.preventDefault(); e.stopPropagation(); prClaude(p, claudeBtn); };
-  const reviewBtn = el('button', { class: 'go new', title: 'New Claude session that runs /code-review on this PR (nothing is posted)' }, 'Review');
+  const reviewBtn = el('button', { class: 'go new review', title: 'New Claude session that runs /code-review on this PR (nothing is posted)' }, 'Review');
   reviewBtn.onclick = (e) => { e.preventDefault(); e.stopPropagation(); prClaude(p, reviewBtn, true); };
-  return el('div', { class: `pr${p.draft ? ' draft' : ''}` },
+  return el('div', { class: `pr${p.draft ? ' draft' : ''}`, 'data-key': p.url },
     el('span', { class: 'num' }, `${mark}${p.number}`),
     el('a', { class: 'ti', href: p.url, target: '_blank', rel: 'noopener', title: `${p.title}\n${p.branch} → ${p.target}\n${p.url}` }, p.title),
     p.role === 'reviewer' ? el('span', { class: 'by' }, p.author) : null,
@@ -1380,6 +1381,7 @@ function drawPrs() {
   };
   section('Mine', mine);
   section('To review', review, pending ? ` · ${pending} waiting for you` : '');
+  listSelect('prs');
 }
 
 // ------------------------------------------------------------ Azure DevOps work items
@@ -1444,9 +1446,9 @@ const ISSUE_STATES = ['Doing', 'Active', 'In Progress', 'Committed', 'Review', '
 
 function issueRow(i) {
   const sessions = issueSessions(i);
-  const claudeBtn = el('button', { class: 'go new', title: 'New Claude session with this work item in its context' }, 'Claude');
+  const claudeBtn = el('button', { class: 'go new claude', title: 'New Claude session with this work item in its context' }, 'Claude');
   claudeBtn.onclick = (e) => { e.preventDefault(); e.stopPropagation(); issueClaude(i, claudeBtn); };
-  return el('div', { class: 'pr' },
+  return el('div', { class: 'pr', 'data-key': i.url },
     el('span', { class: 'num' }, String(i.id)),
     el('a', { class: 'ti', href: i.url, target: '_blank', rel: 'noopener', title: `${i.kind}: ${i.title}\n${i.project}${i.iteration ? ` · ${i.iteration}` : ''}\n${i.url}` }, i.title),
     el('span', { class: 'tag' }, i.kind),
@@ -1473,7 +1475,48 @@ function drawIssues() {
     list.append(el('h3', {}, el('span', { class: `tag ${cls(st)}` }, st), el('span', { class: 'cnt' }, ` ${group.length}`)));
     for (const i of group) list.append(issueRow(i));
   }
+  listSelect('issues');
 }
+
+// ------------------------------------------------------------ PR / work item page keys
+
+const listSel = {}; // page → key (URL) of the selected row, kept across reloads
+
+/** Select row `i` (default: the remembered one, else the first) on list page `name`. */
+function listSelect(name, i) {
+  const rows = [...$(`#${name}-list`).querySelectorAll('.pr')];
+  if (!rows.length) return;
+  if (i === undefined) i = Math.max(0, rows.findIndex((r) => r.dataset.key === listSel[name]));
+  i = Math.max(0, Math.min(rows.length - 1, i));
+  rows.forEach((r, j) => r.classList.toggle('sel', j === i));
+  listSel[name] = rows[i].dataset.key;
+  rows[i].scrollIntoView({ block: 'nearest' });
+}
+
+function listKey(e) {
+  const list = $(`#${page}-list`);
+  const rows = [...list.querySelectorAll('.pr')];
+  if (!rows.length) return false;
+  const i = Math.max(0, rows.findIndex((r) => r.classList.contains('sel')));
+  const row = rows[i];
+  const pageRows = Math.max(1, Math.floor(list.clientHeight / (row.offsetHeight || 28)) - 2);
+  const move = { ArrowDown: 1, ArrowUp: -1, PageDown: pageRows, PageUp: -pageRows }[e.key];
+  const button = (sel) => { const b = row.querySelector(sel); if (b && !b.disabled) b.click(); };
+  if (move) listSelect(page, i + move);
+  else if (e.key === 'Home') listSelect(page, 0);
+  else if (e.key === 'End') listSelect(page, rows.length - 1);
+  else if (e.key === 'Enter') window.open(row.dataset.key, '_blank', 'noopener');
+  else if (e.key === 'ArrowRight') button('.go.jump');
+  else if (e.key === 'c' && !e.shiftKey) button('.go.claude');
+  else if (e.key === 'r' && !e.shiftKey && page === 'prs') button('.go.review');
+  else return false;
+  return true;
+}
+document.addEventListener('keydown', (e) => {
+  if ((page !== 'prs' && page !== 'issues') || e.altKey || e.ctrlKey || e.metaKey || document.querySelector('dialog[open]')) return;
+  if (e.target.closest?.('input, textarea, .term')) return;
+  if (listKey(e)) e.preventDefault();
+});
 
 // ------------------------------------------------------------ ports
 
