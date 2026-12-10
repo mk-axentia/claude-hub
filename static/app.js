@@ -497,6 +497,7 @@ const SHORTCUTS = [
     ['Alt+I', 'Toggle your Azure DevOps work items'],
     ['Alt+C / Alt+R / Alt+→', 'PR / work item page: Claude, Review, linked session for the selected row'],
     ['Alt+O', 'Toggle the Ports page'],
+    ['Alt+V', 'Paste big text as a file: the session gets only its path'],
     ['Alt+←', 'Close the side panel'],
     ['Esc', 'Close preview (when focused) or page'],
     ['↑ ↓ Enter Backspace', 'Files page: move (previews on the right), open folder, parent folder (also ← →, Home/End, PgUp/PgDn)'],
@@ -577,8 +578,52 @@ function showPendingCopy() {
   markCopySeen(current, c.at);
 }
 
-/** `claude-hub copy`: show the text with a Copy button (Esc or Copy closes it). */
-function showCopy(text, sid) {
+// ------------------------------------------------------------ paste as file
+
+/** Big text goes into a file under uploads; only its path is typed into the session. */
+function pasteAsFile() {
+  if (!terms.get(current)) { toast('Open a session first', true); return; }
+  const d = $('#paste');
+  if (d.open) return;
+  $('#paste-text').value = '';
+  pasteSize();
+  d.returnValue = '';
+  d.showModal();
+  $('#paste-text').focus();
+}
+
+function pasteSize() {
+  const v = $('#paste-text').value;
+  $('#paste-size').textContent = v ? `${v.split('\n').length} lines · ${v.length.toLocaleString()} chars` : '';
+}
+$('#paste-text').addEventListener('input', pasteSize);
+$('#paste-text').addEventListener('keydown', (e) => {
+  if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); $('#paste').close('ok'); }
+});
+$('#paste').addEventListener('close', () => {
+  const v = $('#paste-text').value;
+  $('#paste-text').value = '';
+  if ($('#paste').returnValue === 'ok' && v) uploadFiles([new File([v], 'paste.txt', { type: 'text/plain' })]);
+  else terms.get(current)?.term.focus();
+});
+$('#paste-nav').onclick = pasteAsFile;
+
+/** `claude-hub copy`: put the text straight on the clipboard; the popup is the fallback
+ * (browsers refuse while the window is unfocused, and on plain http). */
+async function showCopy(text, sid) {
+  if (document.hasFocus() && navigator.clipboard && !$('#copy').open) {
+    try {
+      await navigator.clipboard.writeText(text);
+      const line = text.trim().split('\n')[0];
+      toastAction(`Copied: ${line.length > 60 ? line.slice(0, 60) + '…' : line}`, 'Show', () => copyDialog(text, sid), 5000);
+      return;
+    } catch { /* fall back to the popup */ }
+  }
+  copyDialog(text, sid);
+}
+
+/** The copy popup: the text with a Copy button (Esc or Copy closes it). */
+function copyDialog(text, sid) {
   const name = state.sessions?.find((s) => s.id === sid)?.name;
   $('#copy-title').textContent = name ? `Copy from ${name}` : 'Copy';
   $('#copy-text').textContent = text;
@@ -620,6 +665,7 @@ function globalShortcut(e) {
   if (e.code === 'KeyP') { togglePrs(); return true; }
   if (e.code === 'KeyI') { toggleIssues(); return true; }
   if (e.code === 'KeyO') { togglePorts(); return true; }
+  if (e.code === 'KeyV') { pasteAsFile(); return true; }
   if (e.code === 'KeyJ') {
     const next = nextPending(current);
     if (next) select(next.id); else toast('Nothing waiting for you');
