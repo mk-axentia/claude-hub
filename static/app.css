@@ -115,6 +115,12 @@ dialog.shell .claude-only { display: none; }
 #ask p { margin: 0 0 12px; color: var(--dim); white-space: pre-wrap; }
 #ask input { width: 100%; box-sizing: border-box; margin-bottom: 12px; font: 13px ui-monospace, "Cascadia Mono", Consolas, monospace;
   padding: 6px 8px; background: var(--bg); color: var(--fg); border: 1px solid var(--line); border-radius: 6px; }
+#paste { width: min(820px, calc(100vw - 32px)); }
+#paste p { margin: 0 0 8px; font-size: 12px; color: var(--dim); }
+#paste-text { width: 100%; box-sizing: border-box; height: 50vh; resize: vertical; margin-bottom: 12px;
+  font: 13px ui-monospace, "Cascadia Mono", Consolas, monospace; padding: 6px 8px;
+  background: var(--bg); color: var(--fg); border: 1px solid var(--line); border-radius: 6px; }
+#paste-size { margin-right: auto; align-self: center; font-size: 12px; color: var(--dim); }
 #copy { width: min(820px, calc(100vw - 32px)); }
 #copy-text { font: 13px ui-monospace, "Cascadia Mono", Consolas, monospace; background: var(--bg);
   border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; margin: 0 0 12px;

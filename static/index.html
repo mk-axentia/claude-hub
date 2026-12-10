@@ -51,6 +51,11 @@
     <span id="ports-count" class="age"></span>
     <span class="key">Alt+O</span>
   </div>
+  <div id="paste-nav" class="item nav" title="Paste big text into a file and give the session its path, so it stays out of the prompt (Alt+V)">
+    <svg class="nav-ico" viewBox="0 0 16 16" aria-hidden="true"><rect x="3" y="3" width="10" height="11.5" rx="1.2"/><rect x="5.5" y="1.5" width="5" height="3" rx=".8"/></svg>
+    <div class="txt"><div class="name">Paste as file</div></div>
+    <span class="key">Alt+V</span>
+  </div>
   <details id="ended-box">
     <summary>Ended <span id="ended-count"></span></summary>
     <div id="ended"></div>
@@ -174,6 +179,19 @@
     <button onclick="this.closest('dialog').close()">Close</button>
     <button class="primary" id="copy-btn">Copy</button>
   </div>
+</dialog>
+
+<dialog id="paste">
+  <form method="dialog">
+    <h3>Paste as file</h3>
+    <p>Saved under ~/.cache/claude-hub/uploads; the session gets only the path. Ctrl+Enter saves.</p>
+    <textarea id="paste-text" spellcheck="false" placeholder="Paste here (Ctrl+V)"></textarea>
+    <div class="actions">
+      <span id="paste-size"></span>
+      <button type="button" onclick="this.closest('dialog').close()">Cancel</button>
+      <button value="ok" id="paste-ok" class="primary">Save + insert path</button>
+    </div>
+  </form>
 </dialog>
 
 <dialog id="ask">
