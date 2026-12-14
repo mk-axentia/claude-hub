@@ -1,4 +1,4 @@
-//! File browser listings and server-rendered previews (Markdown, text, JSON, CSV).
+//! File browser listings and server-rendered previews (Markdown, text, JSON, CSV, diffs).
 //! Rendered pages carry a CSP without scripts, so a previewed file cannot drive the hub.
 
 use pulldown_cmark::{CowStr, Event, Options, Parser, Tag, TagEnd, html};
@@ -69,6 +69,7 @@ pub fn render(path: &Path) -> anyhow::Result<String> {
         },
         "csv" => table(&text, b','),
         "tsv" => table(&text, b'\t'),
+        "diff" | "patch" => diff(&text),
         _ => pre(&text),
     };
     Ok(page(&name, &body, "code"))
@@ -126,6 +127,129 @@ fn pre(text: &str) -> String {
         .map(|l| format!("<span class=l>{}</span>\n", esc(l)))
         .collect();
     format!("<pre>{lines}</pre>")
+}
+
+/// Unified diff (git or plain) with per-file headers, old/new line numbers and coloured lines.
+/// Text outside files (commit message of a `git format-patch`, etc.) is kept as-is.
+fn diff(text: &str) -> String {
+    let mut out = String::new();
+    let (mut old, mut new) = (0u64, 0u64);
+    let mut in_hunk = false;
+    let mut lines = text.lines().peekable();
+    let row = |class: &str, o: &str, n: &str, t: &str| {
+        format!("<tr class={class}><td class=n>{o}</td><td class=n>{n}</td><td class=t>{}</td></tr>", esc(t))
+    };
+    let mut table_open = false;
+    let open = |out: &mut String, table_open: &mut bool| {
+        if !*table_open {
+            out.push_str("<table class=diff>");
+            *table_open = true;
+        }
+    };
+    let close = |out: &mut String, table_open: &mut bool| {
+        if *table_open {
+            out.push_str("</table>");
+            *table_open = false;
+        }
+    };
+    while let Some(l) = lines.next() {
+        let next_is_plus = lines.peek().is_some_and(|n| n.starts_with("+++ "));
+        if l.starts_with("diff --git ") || (l.starts_with("--- ") && next_is_plus) {
+            close(&mut out, &mut table_open);
+            in_hunk = false;
+            // File header: collect its lines up to the first hunk.
+            let mut head = vec![l];
+            while let Some(n) = lines.peek() {
+                if n.starts_with("@@") || n.starts_with("diff --git ") {
+                    break;
+                }
+                head.push(lines.next().unwrap());
+            }
+            out.push_str(&file_header(&head));
+            continue;
+        }
+        if let Some((o, n)) = l.strip_prefix("@@ ").and_then(hunk_start) {
+            (old, new, in_hunk) = (o, n, true);
+            open(&mut out, &mut table_open);
+            out.push_str(&row("h", "", "", l));
+            continue;
+        }
+        if in_hunk {
+            match l.chars().next() {
+                Some('+') => {
+                    out.push_str(&row("a", "", &new.to_string(), l));
+                    new += 1;
+                    continue;
+                }
+                Some('-') => {
+                    out.push_str(&row("d", &old.to_string(), "", l));
+                    old += 1;
+                    continue;
+                }
+                Some(' ') | None => {
+                    out.push_str(&row("c", &old.to_string(), &new.to_string(), l));
+                    (old, new) = (old + 1, new + 1);
+                    continue;
+                }
+                Some('\\') => {
+                    out.push_str(&row("m", "", "", l));
+                    continue;
+                }
+                _ => in_hunk = false,
+            }
+        }
+        close(&mut out, &mut table_open);
+        out.push_str(&format!("<pre class=x>{}</pre>", esc(l)));
+    }
+    close(&mut out, &mut table_open);
+    format!("<div class=diffs>{out}</div>")
+}
+
+/// `-12,5 +14,6 @@ ...` → (12, 14).
+fn hunk_start(rest: &str) -> Option<(u64, u64)> {
+    let mut parts = rest.split_whitespace();
+    let num = |p: Option<&str>, sign: char| -> Option<u64> {
+        p?.strip_prefix(sign)?.split(',').next()?.parse().ok()
+    };
+    Some((num(parts.next(), '-')?, num(parts.next(), '+')?))
+}
+
+/// Header block of one file: shows the path (old → new when renamed) and keeps the git
+/// metadata lines (mode changes, similarity, binary) visible but dimmed.
+fn file_header(head: &[&str]) -> String {
+    let strip = |p: &str| {
+        let p = p.split('\t').next().unwrap_or(p);
+        p.strip_prefix("a/").or_else(|| p.strip_prefix("b/")).unwrap_or(p).to_string()
+    };
+    let (mut from, mut to) = (None, None);
+    let mut meta = Vec::new();
+    for l in head {
+        if let Some(p) = l.strip_prefix("--- ") {
+            from = Some(strip(p));
+        } else if let Some(p) = l.strip_prefix("+++ ") {
+            to = Some(strip(p));
+        } else if let Some(p) = l.strip_prefix("rename from ") {
+            from = Some(p.to_string());
+        } else if let Some(p) = l.strip_prefix("rename to ") {
+            to = Some(p.to_string());
+        } else if let Some(rest) = l.strip_prefix("diff --git ") {
+            // Fallback for header-only entries (mode change, binary): "a/x b/x".
+            if let Some((a, b)) = rest.split_once(" b/") {
+                from.get_or_insert(strip(a));
+                to.get_or_insert(b.to_string());
+            }
+        } else if !l.starts_with("index ") {
+            meta.push(*l);
+        }
+    }
+    let name = match (from.as_deref(), to.as_deref()) {
+        (Some("/dev/null"), Some(t)) => format!("{} <span class=tag>new</span>", esc(t)),
+        (Some(f), Some("/dev/null")) => format!("{} <span class=tag>deleted</span>", esc(f)),
+        (Some(f), Some(t)) if f != t => format!("{} → {}", esc(f), esc(t)),
+        (f, t) => esc(t.or(f).unwrap_or("")),
+    };
+    let meta: String = meta.iter().map(|m| format!("<div class=meta>{}</div>", esc(m))).collect();
+    format!("<div class=file>{name}{meta}</div>")
 }
 
 fn table(text: &str, sep: u8) -> String {
@@ -242,4 +366,20 @@ article img { max-width: 100%; }
 article table { margin: 8px 0; font-family: inherit; }
 article hr { border: 0; border-top: 1px solid var(--line); }
 article input[type=checkbox] { margin-right: .4em; }
+.diffs { font: 12.5px/1.5 ui-monospace, "Cascadia Mono", Consolas, monospace; padding-bottom: 24px; }
+.diffs pre.x { margin: 0; padding: 0 12px; color: var(--dim); white-space: pre-wrap; }
+.diffs .file { position: sticky; top: 0; z-index: 1; margin-top: 12px; padding: 6px 12px; background: var(--code);
+  border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); font-weight: 600; }
+.diffs .file .meta { font-weight: normal; color: var(--dim); }
+.diffs .tag { font-weight: normal; font-size: 11px; padding: 0 6px; border-radius: 8px; background: var(--line); color: var(--dim); }
+table.diff { width: 100%; margin: 0; font: inherit; border-collapse: collapse; table-layout: fixed; }
+table.diff td { border: 0; padding: 0 8px; }
+table.diff tr:nth-child(even) td { background: none; }
+table.diff td.n { width: 3.5em; text-align: right; color: var(--dim); opacity: .6; user-select: none; }
+table.diff td.t { white-space: pre-wrap; word-break: break-word; tab-size: 4; }
+table.diff tr.a td { background: #16301f; } table.diff tr.a td.t { color: #b6f0c4; }
+table.diff tr.d td { background: #3a1a1d; } table.diff tr.d td.t { color: #f3b8bd; }
+table.diff tr.h td { background: #1a2333; color: #8fb3e8; padding: 2px 8px; }
+table.diff tr.m td.t { color: var(--dim); font-style: italic; }
+table.diff tr.c:hover td, table.diff tr.a:hover td, table.diff tr.d:hover td { filter: brightness(1.25); }
 "#;
