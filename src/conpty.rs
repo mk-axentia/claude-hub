@@ -112,6 +112,8 @@ pub struct Live {
     pub parent: String,
     /// Links worked on in this session (PRs, artifacts), oldest first.
     pub links: Vec<Link>,
+    /// Always false: `claude-foundry` is a kallerx wrapper script.
+    pub foundry: bool,
 }
 
 fn read(id: &str, file: &str) -> String {
@@ -180,6 +182,7 @@ pub fn list() -> Vec<Live> {
                 .into_iter()
                 .map(|(url, title)| Link { url, title })
                 .collect(),
+            foundry: false,
             id,
         });
     }
@@ -228,7 +231,7 @@ pub enum Launch {
     Shell,
     /// `prompt` is appended to the hub's system prompt; `initial` (if any) is sent as the
     /// first user message.
-    Claude { resume: Option<String>, cont: bool, prompt: String, initial: String },
+    Claude { resume: Option<String>, cont: bool, prompt: String, initial: String, foundry: bool },
 }
 
 pub fn new_session(launch: Launch, name: &str, cwd: &str) -> anyhow::Result<String> {
@@ -249,7 +252,8 @@ pub fn new_session(launch: Launch, name: &str, cwd: &str) -> anyhow::Result<Stri
             };
             ("shell", shell, args)
         }
-        Launch::Claude { resume, cont, prompt, initial } => {
+        Launch::Claude { resume, cont, prompt, initial, foundry } => {
+            anyhow::ensure!(!foundry, "Foundry is not supported on Windows hubs");
             let mut args = vec![
                 "--settings".to_string(),
                 paths::display(&paths::hooks_settings()),
@@ -313,6 +317,10 @@ pub fn new_session(launch: Launch, name: &str, cwd: &str) -> anyhow::Result<Stri
         std::thread::sleep(Duration::from_millis(50));
     }
     anyhow::bail!("session holder did not start")
+}
+
+pub fn switch_claude(_id: &str, _foundry: bool) -> anyhow::Result<()> {
+    anyhow::bail!("Foundry is not supported on Windows hubs")
 }
 
 pub fn kill(id: &str) -> anyhow::Result<()> {
