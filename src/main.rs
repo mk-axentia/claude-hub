@@ -81,7 +81,7 @@ fn main() -> anyhow::Result<()> {
             None => anyhow::bail!("usage: claude-hub open <file|dir>"),
         },
         Some("edit") => match arg(1) {
-            Some(file) => edit(file),
+            Some(file) if !file.starts_with('-') => edit(file),
             None => anyhow::bail!("usage: claude-hub edit <file>"),
         },
         Some("code") => send("code", arg(1).unwrap_or(".")),
