@@ -502,11 +502,11 @@ const SHORTCUTS = [
     ['Alt+V', 'Paste big text as a file: the session gets only its path'],
     ['Alt+C', 'New file in the editor (a draft until Ctrl+S saves it somewhere)'],
     ['Ctrl+S', 'Editor: save (JSON is formatted first)'],
-    ['Alt+E / Esc', 'Edit the file shown (Files page or side panel) / Files page: back to its preview (unsaved edits are kept)'],
+    ['Alt+E / Esc', 'Edit the file shown (Files page or side panel; Enter on a Files page text file too) / Files page: back to its preview (unsaved edits are kept)'],
     ['Alt+Y', 'Switch the Claude session to Foundry (founder token) and back; resumes the conversation'],
     ['Alt+←', 'Close the side panel'],
     ['Esc', 'Close preview (when focused) or page'],
-    ['↑ ↓ Enter Backspace', 'Files page: move (previews on the right), open folder, parent folder (also ← →, Home/End, PgUp/PgDn)'],
+    ['↑ ↓ Enter Backspace', 'Files page: move (previews on the right), open folder or edit file, parent folder (also ← →, Home/End, PgUp/PgDn)'],
     ['↑ ↓ Enter C R →', 'PR / work item pages: move, open in browser, new Claude session, Review (PRs), go to its session (also Home/End, PgUp/PgDn)'],
     ['F1 / Alt+?', 'This list'],
   ]],
@@ -1370,6 +1370,7 @@ function fxKey(e) {
   if (move) fxSelect(fx.sel + move);
   else if (e.key === 'Home') fxSelect(0);
   else if (e.key === 'End') fxSelect(rows.length - 1);
+  else if (e.key === 'Enter' && fxEditable()) fxEdit(true);
   else if (e.key === 'Enter' || e.key === 'ArrowRight') { if (fx.entries?.[fx.sel]?.dir) rows[fx.sel].click(); }
   else if (e.key === 'Backspace' || e.key === 'ArrowLeft') $('#fx-up').click();
   else if (e.key === '/') $('#fx-q').focus();
