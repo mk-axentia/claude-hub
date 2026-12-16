@@ -118,6 +118,7 @@ pub async fn serve() -> anyhow::Result<()> {
         .route("/api/events", get(events_ws))
         .route("/api/sessions", post(create_session))
         .route("/api/sessions/{id}/rename", post(rename_session))
+        .route("/api/sessions/{id}/foundry", post(switch_foundry))
         .route("/api/sessions/{id}", delete(kill_session))
         .route("/api/ended/{sid}", delete(forget_ended))
         .route("/api/history", get(conversations))
@@ -495,6 +496,8 @@ struct CreateReq {
     resume: Option<String>,
     #[serde(default)]
     cont: bool,
+    #[serde(default)]
+    foundry: bool,
     /// Claude session id this shell belongs to (companion shell).
     #[serde(default)]
     parent: String,
@@ -503,7 +506,7 @@ struct CreateReq {
 async fn create_session(State(app): State<App>, Json(req): Json<CreateReq>) -> Response {
     let launch = match req.kind.as_str() {
         "shell" => tmux::Launch::Shell,
-        "claude" => tmux::Launch::Claude { resume: req.resume, cont: req.cont, prompt: String::new(), initial: String::new() },
+        "claude" => tmux::Launch::Claude { resume: req.resume, cont: req.cont, prompt: String::new(), initial: String::new(), foundry: req.foundry },
         _ => return err(anyhow::anyhow!("unknown kind")),
     };
     let res = tokio::task::spawn_blocking(move || {
@@ -535,6 +538,21 @@ async fn rename_session(State(app): State<App>, Path(id): Path<String>, Json(req
         tmux::set_option(&id, "@hub_auto_name", "0")
     })
     .await;
+    app.kick.notify_one();
+    match res {
+        Ok(Ok(())) => StatusCode::NO_CONTENT.into_response(),
+        Ok(Err(e)) => err(e),
+        Err(e) => err(e.into()),
+    }
+}
+
+#[derive(Deserialize)]
+struct FoundryReq {
+    foundry: bool,
+}
+
+async fn switch_foundry(State(app): State<App>, Path(id): Path<String>, Json(req): Json<FoundryReq>) -> Response {
+    let res = tokio::task::spawn_blocking(move || tmux::switch_claude(&id, req.foundry)).await;
     app.kick.notify_one();
     match res {
         Ok(Ok(())) => StatusCode::NO_CONTENT.into_response(),
@@ -993,7 +1011,7 @@ async fn pr_session(State(app): State<App>, Json(req): Json<PrSessionReq>) -> Re
         let short = pr.repo.rsplit('/').next().unwrap_or(&pr.repo);
         let mark = if pr.source == "github" { '#' } else { '!' };
         let initial = if review { prs::review_command(&pr, dir.as_ref()) } else { String::new() };
-        let launch = tmux::Launch::Claude { resume: None, cont: false, prompt: prs::session_prompt(&pr, dir.as_ref()), initial };
+        let launch = tmux::Launch::Claude { resume: None, cont: false, prompt: prs::session_prompt(&pr, dir.as_ref()), initial, foundry: false };
         let what = if review { "review " } else { "" };
         let id = tmux::new_session(launch, &format!("{what}{short} {mark}{}", pr.number), &cwd.to_string_lossy())?;
         crate::hook::attach(&id, vec![pr.url.clone()], &pr.title)?;
@@ -1022,7 +1040,7 @@ async fn issue_session(State(app): State<App>, Json(issue): Json<issues::Issue>)
     let res = tokio::task::spawn_blocking(move || {
         let hub = paths::home().join("hub");
         let cwd = if hub.is_dir() { hub } else { paths::roots().remove(0) };
-        let launch = tmux::Launch::Claude { resume: None, cont: false, prompt: issues::session_prompt(&issue), initial: String::new() };
+        let launch = tmux::Launch::Claude { resume: None, cont: false, prompt: issues::session_prompt(&issue), initial: String::new(), foundry: false };
         let id = tmux::new_session(launch, &issues::session_name(&issue), &cwd.to_string_lossy())?;
         crate::hook::attach(&id, vec![issue.url.clone()], &issue.title)?;
         anyhow::Ok(id)

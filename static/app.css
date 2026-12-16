@@ -340,3 +340,4 @@ body.touch .key, body.touch #keys-btn { display: none !important; }
 .ed-status.err { color: var(--err); }
 .ed-host { flex: 1; min-height: 0; }
 #pv-edit.on, #fx-edit.on { background: var(--accent); border-color: var(--accent); color: #fff; }
+.hubtag.foundry { border-color: var(--waiting); color: var(--waiting); }

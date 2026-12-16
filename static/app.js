@@ -186,6 +186,7 @@ function el(tag, attrs = {}, ...kids) {
 }
 
 function render() {
+  renderFoundryNav();
   const list = $('#list');
   list.replaceChildren();
   const [claude, shells] = ordered();
@@ -206,7 +207,8 @@ function render() {
     },
       el('span', { class: `dot ${s.kind} ${s.status}` }),
       el('div', { class: 'txt' },
-        el('div', { class: 'name', ondblclick: (e) => { e.stopPropagation(); rename(s); } }, s.hub ? el('span', { class: 'hubtag', title: `On ${s.hub}` }, s.hub) : null, s.name,
+        el('div', { class: 'name', ondblclick: (e) => { e.stopPropagation(); rename(s); } }, s.hub ? el('span', { class: 'hubtag', title: `On ${s.hub}` }, s.hub) : null,
+          s.foundry ? el('span', { class: 'hubtag foundry', title: 'Runs via claude-foundry (Azure AI Foundry)' }, 'foundry') : null, s.name,
           s.id !== current && shown(s.id).length ? el('span', { class: 'clip', title: 'Files shown in this session' }, ` 📎${shown(s.id).length}`) : '',
           ...(s.id !== current ? linkCounts(s.links) : []),
           s.id !== current && pendingCopy(s.id) ? el('span', { class: 'clip copy-wait', title: 'Text to copy is waiting: switch to this session to see it' }, ' ⧉') : ''),
@@ -500,6 +502,7 @@ const SHORTCUTS = [
     ['Alt+V', 'Paste big text as a file: the session gets only its path'],
     ['Alt+C', 'New file in the editor (a draft until Ctrl+S saves it somewhere)'],
     ['Ctrl+S', 'Editor: save (JSON is formatted first)'],
+    ['Alt+Y', 'Switch the Claude session to Foundry (founder token) and back; resumes the conversation'],
     ['Alt+←', 'Close the side panel'],
     ['Esc', 'Close preview (when focused) or page'],
     ['↑ ↓ Enter Backspace', 'Files page: move (previews on the right), open folder, parent folder (also ← →, Home/End, PgUp/PgDn)'],
@@ -610,6 +613,36 @@ $('#paste').addEventListener('close', () => {
 });
 $('#paste-nav').onclick = pasteAsFile;
 
+// ------------------------------------------------------------ foundry
+
+/** Local Claude session the Foundry switch acts on (peers have no claude-foundry). */
+function foundryTarget() {
+  const s = state.sessions.find((x) => x.id === current);
+  return s && s.kind === 'claude' && !s.hub && s.claude_sid ? s : null;
+}
+
+function renderFoundryNav() {
+  const s = foundryTarget();
+  $('#foundry-nav').hidden = !s;
+  if (s) $('#foundry-label').textContent = s.foundry ? 'Switch to Anthropic' : 'Switch to Foundry';
+}
+
+/** Restarts the current conversation (claude --resume) under the other account. */
+async function switchFoundry() {
+  const s = foundryTarget();
+  if (!s) { toast('Open a Claude session first', true); return; }
+  const to = s.foundry ? 'the normal account' : 'Foundry';
+  if (s.status !== 'idle') {
+    const ok = await ask({ title: `Switch to ${to}?`, text: 'Claude is not idle: restarting interrupts what it is doing. The conversation is resumed.', ok: 'Switch', danger: true });
+    if (!ok) return;
+  }
+  try {
+    await api('POST', `/api/sessions/${s.id}/foundry`, { foundry: !s.foundry });
+    toast(`Resuming on ${to}`);
+  } catch (err) { toast(err.message, true); }
+}
+$('#foundry-nav').onclick = switchFoundry;
+
 /** `claude-hub copy`: put the text straight on the clipboard; the popup is the fallback
  * (browsers refuse while the window is unfocused, and on plain http). */
 async function showCopy(text, sid) {
@@ -669,6 +702,7 @@ function globalShortcut(e) {
   if (e.code === 'KeyO') { togglePorts(); return true; }
   if (e.code === 'KeyV') { pasteAsFile(); return true; }
   if (e.code === 'KeyC' && page !== 'prs' && page !== 'issues') { newFile(); return true; }
+  if (e.code === 'KeyY') { switchFoundry(); return true; }
   if (e.code === 'KeyJ') {
     const next = nextPending(current);
     if (next) select(next.id); else toast('Nothing waiting for you');
@@ -835,16 +869,19 @@ async function quickClaude() {
 }
 
 /** Hub picked in the new-session dialog. */
-function dlgHub() { return $('#f-hub').value; }
+const FOUNDRY = '@foundry';
+function dlgHub() { const v = $('#f-hub').value; return v === FOUNDRY ? '' : v; }
+/** "<host> (foundry)" machine: this hub, Claude via claude-foundry. */
+function dlgFoundry() { return $('#f-hub').value === FOUNDRY; }
 
-/** Hub choices in the new-session dialog (only when other hubs are connected). */
+/** Hub choices in the new-session dialog; this hub also as "(foundry)". */
 function hubChoices(selected) {
   const online = (state.hubs || []).filter((h) => h.online);
-  $('#f-hub-row').hidden = !online.length;
   $('#f-hub').replaceChildren(
     el('option', { value: '' }, state.host || 'this hub'),
+    el('option', { value: FOUNDRY }, `${state.host || 'this hub'} (foundry)`),
     ...online.map((h) => el('option', { value: h.name }, h.host && h.host !== h.name ? `${h.name} (${h.host})` : h.name)));
-  $('#f-hub').value = online.some((h) => h.name === selected) ? selected : '';
+  $('#f-hub').value = selected === FOUNDRY || online.some((h) => h.name === selected) ? selected : '';
 }
 
 async function loadDirs() {
@@ -858,7 +895,7 @@ async function loadDirs() {
 async function openDialog(kind) {
   dlg.querySelector(`input[name=kind][value=${kind}]`).checked = true;
   dlg.classList.toggle('shell', kind === 'shell');
-  hubChoices(hubOf(current));
+  hubChoices(state.sessions.find((x) => x.id === current)?.foundry ? FOUNDRY : hubOf(current));
   $('#f-cwd').value = defaultCwd(dlgHub());
   $('#f-name').value = '';
   $('#dlg-err').textContent = '';
@@ -907,6 +944,7 @@ $('#dlg-form').addEventListener('submit', async (e) => {
   const cwd = $('#f-cwd').value.trim() || hubInfo(hub).default_cwd || '~/hub';
   const conv = $('#f-conv').value;
   const body = { kind, cwd, name: $('#f-name').value.trim() };
+  if (kind === 'claude' && dlgFoundry()) body.foundry = true;
   if (kind === 'claude' && conv === '@continue') body.cont = true;
   else if (kind === 'claude' && conv) body.resume = conv;
   $('#dlg-ok').disabled = true;

@@ -61,6 +61,11 @@
     <div class="txt"><div class="name">Paste as file</div></div>
     <span class="key">Alt+V</span>
   </div>
+  <div id="foundry-nav" class="item nav" hidden title="Restart this Claude conversation via claude-foundry (Azure AI Foundry, the founder token) or back via the normal account (Alt+Y)">
+    <svg class="nav-ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 5.5h9l-2.5-2.5M13.5 10.5h-9l2.5 2.5"/></svg>
+    <div class="txt"><div class="name" id="foundry-label">Switch to Foundry</div></div>
+    <span class="key">Alt+Y</span>
+  </div>
   <details id="ended-box">
     <summary>Ended <span id="ended-count"></span></summary>
     <div id="ended"></div>
@@ -233,7 +238,7 @@
       <label><input type="radio" name="kind" value="claude" checked> Claude</label>
       <label><input type="radio" name="kind" value="shell"> Shell</label>
     </div>
-    <label class="row" id="f-hub-row" hidden>Machine
+    <label class="row" id="f-hub-row">Machine
       <select id="f-hub"></select>
     </label>
     <label class="row">Directory
