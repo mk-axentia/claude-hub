@@ -502,7 +502,7 @@ const SHORTCUTS = [
     ['Alt+V', 'Paste big text as a file: the session gets only its path'],
     ['Alt+C', 'New file in the editor (a draft until Ctrl+S saves it somewhere)'],
     ['Ctrl+S', 'Editor: save (JSON is formatted first)'],
-    ['E / Esc', 'Files page: edit the selected file / back to its preview (unsaved edits are kept)'],
+    ['Alt+E / Esc', 'Edit the file shown (Files page or side panel) / Files page: back to its preview (unsaved edits are kept)'],
     ['Alt+Y', 'Switch the Claude session to Foundry (founder token) and back; resumes the conversation'],
     ['Alt+←', 'Close the side panel'],
     ['Esc', 'Close preview (when focused) or page'],
@@ -704,6 +704,7 @@ function globalShortcut(e) {
   if (e.code === 'KeyV') { pasteAsFile(); return true; }
   if (e.code === 'KeyC' && page !== 'prs' && page !== 'issues') { newFile(); return true; }
   if (e.code === 'KeyY') { switchFoundry(); return true; }
+  if (e.code === 'KeyE') { toggleEdit(); return true; }
   if (e.code === 'KeyJ') {
     const next = nextPending(current);
     if (next) select(next.id); else toast('Nothing waiting for you');
@@ -1372,7 +1373,6 @@ function fxKey(e) {
   else if (e.key === 'Enter' || e.key === 'ArrowRight') { if (fx.entries?.[fx.sel]?.dir) rows[fx.sel].click(); }
   else if (e.key === 'Backspace' || e.key === 'ArrowLeft') $('#fx-up').click();
   else if (e.key === '/') $('#fx-q').focus();
-  else if ((e.key === 'e' || e.key === 'E') && fxEditable()) fxEdit(true);
   else if (e.key.length === 1 && e.key !== ' ') { $('#fx-q').focus(); return false; } // type-ahead: the key lands in the filter
   else return false;
   return true;
@@ -1413,7 +1413,13 @@ function fxEditable() {
   return e && !e.dir && canEdit(e.path);
 }
 
-/** Files page: edit the selected file (E; the editor takes focus) or back to its preview (Esc). */
+/** Alt+E: editor on/off for the Files page's selected file, else for the side panel's file. */
+function toggleEdit() {
+  if (page === 'files') { if (fxEditable()) fxEdit(!fx.edit); }
+  else if (!page && !$('#preview').hidden && !$('#pv-edit').hidden) $('#pv-edit').click();
+}
+
+/** Files page: edit the selected file (Alt+E; the editor takes focus) or back to its preview (Esc). */
 function fxEdit(on) {
   fx.edit = on;
   fx.shownPath = null;
