@@ -35,7 +35,7 @@ function connectEvents() {
   ws.onopen = () => $('#conn').classList.add('ok');
   ws.onmessage = (e) => {
     const msg = JSON.parse(e.data);
-    if (msg.open) { openFor(msg.open.session, msg.open.path, msg.open.dir, msg.open.hub); return; }
+    if (msg.open) { openFor(msg.open.session, msg.open.path, msg.open.dir, msg.open.hub, !!msg.open.edit); return; }
     if (msg.code) { codeRequest(msg.code.path, msg.code.hub); return; }
     if (msg.copy) { onCopy(msg.copy); return; }
     checkBuild(msg.build);
@@ -500,10 +500,13 @@ const SHORTCUTS = [
     ['Alt+C / Alt+R / Alt+→', 'PR / work item page: Claude, Review, linked session for the selected row'],
     ['Alt+O', 'Toggle the Ports page'],
     ['Alt+V', 'Paste big text as a file: the session gets only its path'],
+    ['Alt+C', 'New file in the editor (a draft until Ctrl+S saves it somewhere)'],
+    ['Ctrl+S', 'Editor: save (JSON is formatted first)'],
+    ['Alt+E / Esc', 'Edit the file shown (Files page or side panel; Enter on a Files page text file too) / Files page: back to its preview (unsaved edits are kept)'],
     ['Alt+Y', 'Switch the Claude session to Foundry (founder token) and back; resumes the conversation'],
     ['Alt+←', 'Close the side panel'],
     ['Esc', 'Close preview (when focused) or page'],
-    ['↑ ↓ Enter Backspace', 'Files page: move (previews on the right), open folder, parent folder (also ← →, Home/End, PgUp/PgDn)'],
+    ['↑ ↓ Enter Backspace', 'Files page: move (previews on the right), open folder or edit file, parent folder (also ← →, Home/End, PgUp/PgDn)'],
     ['↑ ↓ Enter C R →', 'PR / work item pages: move, open in browser, new Claude session, Review (PRs), go to its session (also Home/End, PgUp/PgDn)'],
     ['F1 / Alt+?', 'This list'],
   ]],
@@ -699,7 +702,9 @@ function globalShortcut(e) {
   if (e.code === 'KeyI') { toggleIssues(); return true; }
   if (e.code === 'KeyO') { togglePorts(); return true; }
   if (e.code === 'KeyV') { pasteAsFile(); return true; }
+  if (e.code === 'KeyC' && page !== 'prs' && page !== 'issues') { newFile(); return true; }
   if (e.code === 'KeyY') { switchFoundry(); return true; }
+  if (e.code === 'KeyE') { toggleEdit(); return true; }
   if (e.code === 'KeyJ') {
     const next = nextPending(current);
     if (next) select(next.id); else toast('Nothing waiting for you');
@@ -1018,29 +1023,29 @@ function restorePanel() {
   const p = panels[current || ''];
   const h = pvh();
   if (p?.mode === 'view') {
-    if (!h.list.length) pushPreview(h, p.path, p.cwd, hubOf(current));
+    if (!h.list.length) pushPreview(h, p.path, p.cwd, hubOf(current), !!p.edit);
     showPreview();
   } else if (p?.mode === 'list') showShown();
   else hidePanel();
 }
 
 /** `claude-hub open` from session `sid` (on hub `hub`): show it if that session is on screen, else keep it for later. */
-function openFor(sid, path, dir, hub = '') {
+function openFor(sid, path, dir, hub = '', edit = false) {
   if (sid && sid !== current) {
     if (dir) savePanel({ dir: path }, sid); // the Files page opens there next time
-    else { pushPreview(pvh(sid), path, undefined, hubOf(sid)); savePanel({ mode: 'view', path, cwd: undefined }, sid); }
+    else { pushPreview(pvh(sid), path, undefined, hubOf(sid), edit); savePanel({ mode: 'view', path, cwd: undefined, edit }, sid); }
     return;
   }
   // Without a session (run outside the hub's sessions): only when it is from the current session's hub.
   if (!sid && hub !== hubOf(current)) return;
-  if (dir) showFiles(path); else preview(path);
+  if (dir) showFiles(path); else preview(path, undefined, edit);
 }
 
-function pushPreview(h, path, cwd, hub) {
+function pushPreview(h, path, cwd, hub, edit = false) {
   const url = fileUrl(path, cwd, 'file', hub);
   const existing = h.list.findIndex((x) => x.url === url);
   if (existing >= 0) h.list.splice(existing, 1);
-  h.list.push({ path, url, cwd, hub });
+  h.list.push({ path, url, cwd, hub, edit });
   if (h.list.length > 50) h.list.shift();
   h.index = h.list.length - 1;
 }
@@ -1090,8 +1095,8 @@ function fileLinks(t) {
   };
 }
 
-function preview(path, cwd) {
-  pushPreview(pvh(), path, cwd, hubOf(current));
+function preview(path, cwd, edit = false) {
+  pushPreview(pvh(), path, cwd, hubOf(current), edit);
   showPreview();
 }
 
@@ -1100,17 +1105,24 @@ function showPreview() {
   const h = list[index];
   if (!h) return;
   setPanel();
-  savePanel({ mode: 'view', path: h.path, cwd: h.cwd });
+  const edit = !!h.edit && canEdit(h.path);
+  savePanel({ mode: 'view', path: h.path, cwd: h.cwd, edit });
   $('#pv-name').textContent = h.path.split('/').pop();
   $('#pv-name').title = h.path;
   $('#pv-pos').textContent = `${index + 1}/${list.length}`;
-  $('#pv-tab').href = showFile($('#pv-body'), h.path, h.cwd, h.hub);
+  $('#pv-edit').hidden = !canEdit(h.path);
+  $('#pv-edit').classList.toggle('on', edit);
+  $('#pv-edit').textContent = edit ? 'View' : 'Edit';
+  $('#pv-tab').href = showFile($('#pv-body'), h.path, h.cwd, h.hub, edit);
   fitCurrent();
   render();
 }
 
 /** Render file `path` (on hub `hub`) into `body`; returns the URL for opening it in a new tab. */
-function showFile(body, path, cwd, hub = '') {
+function showFile(body, path, cwd, hub = '', edit = false) {
+  closeEditor(body);
+  body._edToken = null;
+  if (edit) { openEditor(body, path, cwd, hub); return `${fileUrl(path, cwd, 'view', hub)}&t=${Date.now()}`; }
   const src = `${fileUrl(path, cwd, 'file', hub)}&t=${Date.now()}`;
   const ext = (path.split('.').pop() || '').toLowerCase();
   const is = (group) => new RegExp(`^(${group})$`).test(ext);
@@ -1145,6 +1157,7 @@ function closePreview() {
 function hidePanel() {
   if ($('#preview').hidden) return;
   $('#preview').hidden = true;
+  closeEditor($('#pv-body'));
   $('#pv-body').replaceChildren();
   fitCurrent();
   render();
@@ -1342,8 +1355,12 @@ function fxPreview(e) {
   pane.toggleAttribute('data-empty', !file);
   $('#fx-name').textContent = e ? e.name + (e.dir ? '/' : '') : '';
   $('#fx-name').title = e?.path || '';
-  if (file) $('#fx-tab').href = showFile($('#fx-body'), e.path, undefined, fx.hub);
-  else $('#fx-body').replaceChildren(el('div', { class: 'msg' }, e ? 'Folder · Enter to open' : 'Nothing selected'));
+  const edit = file && fx.edit && canEdit(e.path);
+  $('#fx-edit').hidden = !file || !canEdit(e.path);
+  $('#fx-edit').classList.toggle('on', !!edit);
+  $('#fx-edit').textContent = edit ? 'View' : 'Edit';
+  if (file) $('#fx-tab').href = showFile($('#fx-body'), e.path, undefined, fx.hub, edit);
+  else closeEditor($('#fx-body')), $('#fx-body').replaceChildren(el('div', { class: 'msg' }, e ? 'Folder · Enter to open' : 'Nothing selected'));
 }
 
 function fxKey(e) {
@@ -1353,6 +1370,7 @@ function fxKey(e) {
   if (move) fxSelect(fx.sel + move);
   else if (e.key === 'Home') fxSelect(0);
   else if (e.key === 'End') fxSelect(rows.length - 1);
+  else if (e.key === 'Enter' && fxEditable()) fxEdit(true);
   else if (e.key === 'Enter' || e.key === 'ArrowRight') { if (fx.entries?.[fx.sel]?.dir) rows[fx.sel].click(); }
   else if (e.key === 'Backspace' || e.key === 'ArrowLeft') $('#fx-up').click();
   else if (e.key === '/') $('#fx-q').focus();
@@ -1382,7 +1400,7 @@ $('#fx-hidden').onclick = () => { fx.hidden = !fx.hidden; localStorageSet('fxHid
 $('#fx-path').addEventListener('keydown', (e) => { if (e.key === 'Enter') showFiles($('#fx-path').value.trim() || '~'); });
 // Keys work anywhere on the page except while typing a path (or with a dialog open).
 document.addEventListener('keydown', (e) => {
-  if (page !== 'files' || e.altKey || e.ctrlKey || e.metaKey || e.target.closest?.('input') || document.querySelector('dialog[open]')) return;
+  if (page !== 'files' || e.altKey || e.ctrlKey || e.metaKey || e.target.closest?.('input, .monaco-editor') || document.querySelector('dialog[open]')) return;
   if (fxKey(e)) e.preventDefault();
 });
 searchKeys('fx', (e) => {
@@ -1390,6 +1408,27 @@ searchKeys('fx', (e) => {
   if (['ArrowDown', 'ArrowUp', 'PageDown', 'PageUp', 'Enter'].includes(e.key) || (e.key === 'Backspace' && !$('#fx-q').value)) return fxKey(e);
   return false;
 });
+/** The file selected on the Files page, if the editor can open it. */
+function fxEditable() {
+  const e = fx.entries?.[fx.sel];
+  return e && !e.dir && canEdit(e.path);
+}
+
+/** Alt+E: editor on/off for the Files page's selected file, else for the side panel's file. */
+function toggleEdit() {
+  if (page === 'files') { if (fxEditable()) fxEdit(!fx.edit); }
+  else if (!page && !$('#preview').hidden && !$('#pv-edit').hidden) $('#pv-edit').click();
+}
+
+/** Files page: edit the selected file (Alt+E; the editor takes focus) or back to its preview (Esc). */
+function fxEdit(on) {
+  fx.edit = on;
+  fx.shownPath = null;
+  fxPreview(fx.entries?.[fx.sel]);
+  if (!on) $('#fx-list').focus();
+}
+$('#fx-edit').onclick = () => fxEdit(!fx.edit);
+$('#pv-edit').onclick = () => { const h = pvh(); const x = h.list[h.index]; if (x) { x.edit = !x.edit; showPreview(); } };
 $('#fx-show').onclick = () => { if (fx.shownPath) openFile(fx.shownPath); };
 $('#fx-pv-code').onclick = () => { if (fx.shownPath) openInCode(fx.shownPath, undefined, fx.hub); };
 $('#fx-code').onclick = (e) => { if (e.shiftKey && hubInfo(fx.hub).access !== 'local') askSshHost(fx.hub); else openInCode(fx.path, undefined, fx.hub); };
@@ -1915,6 +1954,11 @@ $('#pv-close').onclick = closePreview;
 $('#pv-prev').onclick = () => { const h = pvh(); if (h.index > 0) { h.index--; showPreview(); } };
 $('#pv-next').onclick = () => { const h = pvh(); if (h.index < h.list.length - 1) { h.index++; showPreview(); } };
 document.addEventListener('keydown', (e) => {
+  // Esc in the editor (when it had nothing of its own to close): back to the preview on the Files page.
+  if (e.key === 'Escape' && e.target.closest?.('.monaco-editor')) {
+    if (page === 'files' && e.target.closest('#fx-body')) fxEdit(false);
+    return;
+  }
   if (e.key === 'Escape' && page && !document.querySelector('dialog[open]')) {
     closePage();
     return;
@@ -2048,3 +2092,317 @@ if (TOUCH) {
     if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); form.requestSubmit(); }
   });
 }
+
+// ------------------------------------------------------------ editor (Monaco, VS Code's editor)
+
+// Loaded from the CDN on first use; workers come from there too (via a data: URL that imports them).
+const MONACO = 'https://cdn.jsdelivr.net/npm/monaco-editor@0.52.2/min';
+const SCRATCH = '~/.cache/claude-hub/scratch';
+const FORMATS = [
+  ['json', 'JSON'], ['md', 'Markdown'], ['yaml', 'YAML'], ['txt', 'Plain text'], ['toml', 'TOML'],
+  ['xml', 'XML'], ['csv', 'CSV'], ['html', 'HTML'], ['sh', 'Shell'], ['ps1', 'PowerShell'], ['py', 'Python'],
+  ['js', 'JavaScript'], ['ts', 'TypeScript'], ['rs', 'Rust'], ['cs', 'C#'], ['sql', 'SQL'], ['kql', 'KQL'],
+];
+const draftDirs = new Map(); // draft path -> folder to suggest on Save as (the Files page folder it was made from)
+const docs = new Map(); // `${hub}|${path}` -> {model, path, hub, mtime, saved} (models keep unsaved edits across panel switches)
+let monacoLoad;
+
+function loadMonaco() {
+  monacoLoad ??= new Promise((resolve, reject) => {
+    const worker = `self.MonacoEnvironment={baseUrl:'${MONACO}/'};importScripts('${MONACO}/vs/base/worker/workerMain.js');`;
+    window.MonacoEnvironment = { getWorkerUrl: () => `data:text/javascript;charset=utf-8,${encodeURIComponent(worker)}` };
+    const s = el('script', { src: `${MONACO}/vs/loader.js` });
+    s.onload = () => {
+      window.require.config({ paths: { vs: `${MONACO}/vs` } });
+      window.require(['vs/editor/editor.main'], () => { setupMonaco(window.monaco); resolve(window.monaco); }, reject);
+    };
+    s.onerror = () => { monacoLoad = null; reject(new Error('Could not load the editor from cdn.jsdelivr.net')); };
+    document.head.append(s);
+  });
+  return monacoLoad;
+}
+
+function setupMonaco(monaco) {
+  // Syntax validation; $schema files are validated against schemas the hub fetches (useSchema).
+  monaco.languages.json.jsonDefaults.setDiagnosticsOptions({ validate: true, enableSchemaRequest: false, allowComments: false, schemas: [] });
+  monaco.editor.defineTheme('hub', {
+    base: 'vs-dark', inherit: true, rules: [],
+    colors: { 'editor.background': '#15171c', 'editorGutter.background': '#15171c', 'minimap.background': '#1a1c22' },
+  });
+}
+
+const isScratch = (path) => /\/\.cache\/claude-hub\/scratch\/[^/]+$/.test(path);
+/** "1734350000-name.json" (scratch file) -> "name.json". */
+const draftName = (path) => path.split('/').pop().replace(/^\d+-[0-9a-f]+-/, '');
+
+function canEdit(path) {
+  const ext = (path.split('.').pop() || '').toLowerCase();
+  return !new RegExp(`^(${IMAGE}|${VIDEO}|${AUDIO}|pdf)$`).test(ext) || ext === 'svg';
+}
+
+async function editFetch(method, path, cwd, hub, body) {
+  const q = new URLSearchParams({ path });
+  if (cwd) q.set('cwd', cwd);
+  const r = await fetch(onHub(`/api/edit?${q}`, hub), {
+    method,
+    headers: body ? { 'Content-Type': 'application/json' } : {},
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  if (r.status === 409) return { conflict: (await r.json()).conflict };
+  if (!r.ok) throw new Error((await r.text()) || r.statusText);
+  return r.status === 204 ? null : r.json();
+}
+
+const schemas = new Map(); // schema URL -> {schema, files: Set(model URI)}
+
+/** Fetch schema `url` and the schemas it $refs (the editor cannot fetch them itself). */
+async function loadSchema(url, hub, depth = 0) {
+  if (schemas.has(url) || schemas.size > 30) return;
+  const entry = { files: new Set() };
+  schemas.set(url, entry);
+  try {
+    const r = await fetch(onHub(`/api/schema?${new URLSearchParams({ url })}`, hub));
+    if (!r.ok) throw new Error(await r.text());
+    entry.schema = await r.json();
+  } catch (err) { schemas.delete(url); if (depth === 0) throw err; return; }
+  const refs = new Set();
+  const walk = (v) => {
+    if (Array.isArray(v)) v.forEach(walk);
+    else if (v && typeof v === 'object') for (const [k, x] of Object.entries(v)) {
+      if (k === '$ref' && typeof x === 'string' && !x.startsWith('#')) {
+        try { const u = new URL(x.split('#')[0], url); if (u.protocol === 'https:') refs.add(u.href); } catch { /* not a URL */ }
+      }
+      else walk(x);
+    }
+  };
+  walk(entry.schema);
+  if (depth < 3) await Promise.all([...refs].map((ref) => loadSchema(ref, hub, depth + 1)));
+}
+
+/** Validate JSON model `d` against its "$schema" (fetched by the hub: most schema hosts send no CORS headers). */
+async function useSchema(d) {
+  if (d.model.isDisposed() || d.model.getLanguageId() !== 'json') return;
+  const url = /"\$schema"\s*:\s*"(https:\/\/[^"]+)"/.exec(d.model.getValue())?.[1];
+  const uri = d.model.uri.toString();
+  if (url === d.schemaUrl) return;
+  for (const s of schemas.values()) s.files.delete(uri);
+  d.schemaUrl = url;
+  if (url && !schemas.has(url)) {
+    try { await loadSchema(url, d.hub); } catch (err) { toast(`Schema ${url}: ${err.message}`, true); d.schemaUrl = null; return; }
+  }
+  if (url) schemas.get(url).files.add(uri);
+  window.monaco.languages.json.jsonDefaults.setDiagnosticsOptions({
+    ...window.monaco.languages.json.jsonDefaults.diagnosticsOptions,
+    schemas: [...schemas].filter(([, s]) => s.schema).map(([u, s]) => ({ uri: u, fileMatch: [...s.files], schema: s.schema })),
+  });
+}
+
+const dirty = (d) => d.model.getAlternativeVersionId() !== d.saved;
+
+/** Remove the editor in `body` (its model, with any unsaved edits, stays in `docs`). */
+function closeEditor(body) {
+  body._ed?.dispose();
+  body._ed = null;
+  body.classList.remove('editing');
+}
+
+/** Open `path` in the editor inside `body` (side panel or Files page preview). */
+async function openEditor(body, path, cwd, hub = '') {
+  closeEditor(body);
+  body.classList.add('editing');
+  body.replaceChildren(el('div', { class: 'msg' }, 'Loading editor…'));
+  const token = (body._edToken = {});
+  let monaco, file;
+  try {
+    [monaco, file] = await Promise.all([loadMonaco(), editFetch('GET', path, cwd, hub)]);
+  } catch (err) {
+    if (body._edToken === token) body.replaceChildren(el('div', { class: 'msg' }, err.message));
+    return;
+  }
+  if (body._edToken !== token) return; // something else was opened meanwhile
+  const key = `${hub}|${file.path}`;
+  let d = docs.get(key);
+  if (!d || d.model.isDisposed()) {
+    const uri = monaco.Uri.from({ scheme: 'file', authority: hub ? `hub-${hub}` : '', path: file.path.startsWith('/') ? file.path : `/${file.path}` });
+    const model = monaco.editor.getModel(uri) || monaco.editor.createModel(file.text, undefined, uri);
+    model.detectIndentation(true, 4);
+    d = { model, path: file.path, hub, mtime: file.mtime, saved: model.getAlternativeVersionId() };
+    docs.set(key, d);
+    model.onDidChangeContent(() => onDocChange(d));
+  } else if (!dirty(d) && d.mtime !== file.mtime) {
+    reloadDoc(d, file);
+  }
+
+  const status = el('span', { class: 'ed-status' });
+  const json = d.model.getLanguageId() === 'json';
+  const bar = el('div', { class: 'ed-bar' },
+    status,
+    json ? el('button', { title: 'Sort object keys recursively (also in the F1 command palette)', onclick: () => sortKeys(ed) }, 'Sort keys') : null,
+    el('button', { title: 'Reload from disk (drops unsaved changes)', onclick: () => reloadFromDisk(d, ed) }, 'Reload'),
+    el('button', { class: 'primary', title: isScratch(d.path) ? 'Save as… (Ctrl+S)' : 'Save (Ctrl+S)', onclick: () => saveDoc(d, ed) },
+      isScratch(d.path) ? 'Save as…' : 'Save'));
+  const host = el('div', { class: 'ed-host' });
+  body.replaceChildren(bar, host);
+  const ed = monaco.editor.create(host, {
+    model: d.model, theme: 'hub', automaticLayout: true, fontSize: 13,
+    fontFamily: '"JetBrains Mono", "Cascadia Mono", "Cascadia Code", Consolas, "DejaVu Sans Mono", monospace', scrollBeyondLastLine: false,
+    minimap: { enabled: true }, renderWhitespace: 'selection', bracketPairColorization: { enabled: true },
+  });
+  body._ed = ed;
+  ed._status = status;
+  ed.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, () => saveDoc(d, ed));
+  ed.addCommand(monaco.KeyMod.Alt | monaco.KeyCode.KeyC, newFile); // instead of find's "match case"
+  useSchema(d);
+  if (json) ed.addAction({ id: 'hub.sortKeys', label: 'Sort JSON keys', contextMenuGroupId: '1_modification', run: () => sortKeys(ed) });
+  // Pick up changes made on disk meanwhile (e.g. by Claude) while there are no unsaved edits.
+  ed.onDidFocusEditorText(async () => {
+    if (dirty(d) || isScratch(d.path)) return;
+    try {
+      const f = await editFetch('GET', d.path, undefined, d.hub);
+      if (f.mtime !== d.mtime && !dirty(d)) { reloadDoc(d, f); toast('Reloaded: the file changed on disk'); }
+    } catch { /* keep what we have */ }
+  });
+  showStatus(d, ed);
+  ed.focus();
+}
+
+function reloadDoc(d, file) {
+  d.model.pushEditOperations([], [{ range: d.model.getFullModelRange(), text: file.text }], () => null);
+  d.model.pushStackElement();
+  d.mtime = file.mtime;
+  d.saved = d.model.getAlternativeVersionId();
+}
+
+async function reloadFromDisk(d, ed) {
+  if (dirty(d) && !await ask({ title: 'Drop unsaved changes?', text: `Reload ${d.path.split('/').pop()} from disk.`, ok: 'Reload', danger: true })) return;
+  try { reloadDoc(d, await editFetch('GET', d.path, undefined, d.hub)); } catch (err) { toast(err.message, true); }
+  showStatus(d, ed);
+}
+
+function showStatus(d, ed, error) {
+  const s = ed?._status;
+  if (!s) return;
+  s.classList.toggle('err', !!error);
+  s.classList.toggle('dirty', !error && dirty(d));
+  if (error) s.textContent = error;
+  else if (isScratch(d.path)) s.textContent = `Draft ${draftName(d.path)} · kept in scratch until saved`;
+  else s.textContent = dirty(d) ? '● Unsaved changes' : 'Saved';
+  s.title = d.path;
+}
+
+function editorsOf(d) {
+  return [$('#pv-body')._ed, $('#fx-body')._ed].filter((e) => e && e.getModel() === d.model);
+}
+
+function onDocChange(d) {
+  for (const ed of editorsOf(d)) showStatus(d, ed);
+  clearTimeout(d.schemaTimer);
+  d.schemaTimer = setTimeout(() => useSchema(d), 800);
+  // Drafts are written to the scratch folder as you type.
+  if (isScratch(d.path)) {
+    clearTimeout(d.autosave);
+    d.autosave = setTimeout(async () => {
+      try {
+        const r = await editFetch('PUT', d.path, undefined, d.hub, { text: d.model.getValue(), mtime: d.mtime, force: true });
+        d.mtime = r.mtime;
+      } catch (err) { for (const ed of editorsOf(d)) showStatus(d, ed, `Draft not saved: ${err.message}`); }
+    }, 600);
+  }
+}
+
+async function saveDoc(d, ed) {
+  if (d.model.getLanguageId() === 'json') await ed.getAction('editor.action.formatDocument')?.run();
+  if (isScratch(d.path)) return saveDraftAs(d, ed);
+  const text = d.model.getValue();
+  const version = d.model.getAlternativeVersionId();
+  try {
+    let r = await editFetch('PUT', d.path, undefined, d.hub, { text, mtime: d.mtime });
+    if (r.conflict) {
+      const ok = await ask({ title: 'File changed on disk', text: `${d.path} was changed since you opened it (maybe by Claude). Overwrite it with your version?\nCancel keeps your edits; Reload shows the disk version.`, ok: 'Overwrite', danger: true });
+      ed.focus();
+      if (!ok) return;
+      r = await editFetch('PUT', d.path, undefined, d.hub, { text, mtime: d.mtime, force: true });
+    }
+    d.mtime = r.mtime;
+    d.saved = version;
+    showStatus(d, ed);
+  } catch (err) { showStatus(d, ed, `Save failed: ${err.message}`); }
+}
+
+/** Save a draft under a real name, then continue editing that file. */
+async function saveDraftAs(d, ed) {
+  const dir = draftDirs.get(d.path) || sessionCwd(current);
+  let target = await ask({ title: 'Save as', text: 'Path on ' + (hubInfo(d.hub).name || 'this machine') + ' (~ and relative to the session folder work).', value: `${dir.replace(/\/$/, '')}/${draftName(d.path)}`, ok: 'Save' });
+  ed.focus();
+  if (!target?.trim()) return;
+  target = target.trim();
+  const cwd = sessionCwd(current);
+  try {
+    let r = await editFetch('PUT', target, cwd, d.hub, { text: d.model.getValue(), mtime: null });
+    if (r.conflict) {
+      if (!await ask({ title: 'File exists', text: `${target} already exists. Replace it?`, ok: 'Replace', danger: true })) { ed.focus(); return; }
+      r = await editFetch('PUT', target, cwd, d.hub, { text: d.model.getValue(), mtime: null, force: true });
+    }
+    clearTimeout(d.autosave);
+    await editFetch('DELETE', d.path, undefined, d.hub).catch(() => {});
+    docs.delete(`${d.hub}|${d.path}`);
+    d.model.dispose();
+    // The panel now shows the saved file (in place of the draft).
+    const h = pvh();
+    const at = h.list.findIndex((x) => x.path === d.path);
+    if (at >= 0) h.list.splice(at, 1);
+    pushPreview(h, r.path, undefined, d.hub, true);
+    showPreview();
+    toast(`Saved ${r.path}`);
+  } catch (err) { showStatus(d, ed, `Save failed: ${err.message}`); }
+}
+
+function sortKeys(ed) {
+  const model = ed.getModel();
+  let value;
+  try { value = JSON.parse(model.getValue()); } catch (err) { toast(`Not valid JSON: ${err.message}`, true); return; }
+  const sort = (v) => Array.isArray(v) ? v.map(sort)
+    : v && typeof v === 'object' ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, sort(v[k])])) : v;
+  const { insertSpaces, tabSize } = model.getOptions();
+  const text = JSON.stringify(sort(value), null, insertSpaces ? tabSize : '\t') + (model.getValue().endsWith('\n') ? '\n' : '');
+  ed.pushUndoStop();
+  ed.executeEdits('sort-keys', [{ range: model.getFullModelRange(), text }]);
+  ed.pushUndoStop();
+}
+
+// Leaving with unsaved edits (drafts are on disk already).
+window.addEventListener('beforeunload', (e) => {
+  for (const d of docs.values()) if (!d.model.isDisposed() && !isScratch(d.path) && dirty(d)) { e.preventDefault(); return; }
+});
+
+// ---- New file (Alt+C): a draft in the scratch folder, opened in the side panel.
+
+$('#nf-format').replaceChildren(...FORMATS.map(([ext, label]) => el('option', { value: ext }, `${label} (.${ext})`)));
+
+function newFile() {
+  const d = $('#newfile');
+  if (d.open) return;
+  $('#nf-format').value = localStorageGet('newFormat') || 'json';
+  $('#nf-name').value = '';
+  d.returnValue = '';
+  d._dir = page === 'files' ? fx.path : undefined; // from the Files page: save there by default
+  d.showModal();
+  $('#nf-format').focus();
+}
+$('#newfile-nav').onclick = newFile;
+$('#newfile').addEventListener('close', async () => {
+  const d = $('#newfile');
+  if (d.returnValue !== 'ok') { terms.get(current)?.term.focus(); return; }
+  const ext = $('#nf-format').value;
+  localStorageSet('newFormat', ext);
+  const base = ($('#nf-name').value.trim() || 'untitled').replace(new RegExp(`\\.${ext}$`), '').replace(/[^\w.-]+/g, '_');
+  const hub = hubOf(current);
+  const path = `${SCRATCH}/${Math.floor(Date.now() / 1000)}-${Math.random().toString(16).slice(2, 6)}-${base}.${ext}`;
+  try {
+    const r = await editFetch('PUT', path, undefined, hub, { text: '', mtime: null });
+    if (page) closePage();
+    if (d._dir) draftDirs.set(r.path, d._dir);
+    pushPreview(pvh(), r.path, undefined, hub, true);
+    showPreview();
+  } catch (err) { toast(err.message, true); }
+});

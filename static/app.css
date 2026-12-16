@@ -328,4 +328,16 @@ body.touch #terms { bottom: var(--cb-h, 90px); }
 #cb-send { padding: 9px 14px; font-size: 15px; border-radius: 8px; border: 0; background: var(--accent); color: #fff; }
 body.page #compose { display: none; }
 body.touch .key, body.touch #keys-btn { display: none !important; }
+
+/* Editor (Monaco) in the side panel / Files page preview */
+#newfile { width: min(440px, calc(100vw - 32px)); }
+#newfile p { margin: 0 0 12px; font-size: 12px; color: var(--dim); }
+.pv-body.editing { display: flex; flex-direction: column; align-items: stretch; justify-content: stretch; overflow: hidden; background: var(--bg); }
+.ed-bar { display: flex; align-items: center; gap: 6px; padding: 4px 8px; border-bottom: 1px solid var(--line); background: var(--side); font-size: 12px; }
+.ed-bar button { padding: 2px 8px; font-size: 12px; }
+.ed-status { flex: 1; min-width: 0; color: var(--dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ed-status.dirty { color: var(--waiting); }
+.ed-status.err { color: var(--err); }
+.ed-host { flex: 1; min-height: 0; }
+#pv-edit.on, #fx-edit.on { background: var(--accent); border-color: var(--accent); color: #fff; }
 .hubtag.foundry { border-color: var(--waiting); color: var(--waiting); }

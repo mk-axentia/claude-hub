@@ -97,7 +97,8 @@ pub fn hub_prompt() -> String {
         "This session runs inside claude-hub: the user views it in a browser (often installed as an \
 app), {where_}. To show the user a file, run `claude-hub open <path>`: it renders in their preview \
 panel next to this session - images, PDF, HTML, Markdown (rendered), text/code/logs, JSON, CSV/TSV, \
-audio and video. `claude-hub open <dir>` shows a directory on the Files page. When the user asks to \
+audio and video. `claude-hub open <dir>` shows a directory on the Files page. When the user wants to edit a file \
+themselves, run `claude-hub edit <path>`: it opens in an editor (VS Code's) in that panel. When the user asks to \
 open a repo or folder in VS Code, run `claude-hub code <dir>`: {code}. Whenever you give the user \
 text to paste somewhere (a command, config, message), also pipe it to `claude-hub copy` (or \
 `claude-hub copy <file>`): it pops up with a Copy button, since copying from the terminal is \

@@ -1,3 +1,4 @@
+mod edit;
 mod forwards;
 mod history;
 mod hook;
@@ -27,6 +28,7 @@ usage:
   claude-hub new [claude|shell] [dir]   start a session (default: claude in current dir)
   claude-hub open <file|dir>  show a file in the browser preview (images, PDF, HTML, Markdown,
                               text, JSON, CSV, audio, video) or a directory on the Files page
+  claude-hub edit <file>      open a file in the browser's editor (created empty if missing)
   claude-hub code [dir]       open a folder/file in VS Code on the browser's machine
                               (Remote-SSH unless CLAUDE_HUB_ACCESS=local)
   claude-hub copy [file]      show text (file, or stdin) in a popup with a Copy button
@@ -77,6 +79,10 @@ fn main() -> anyhow::Result<()> {
         Some("open") => match arg(1) {
             Some(file) => send("open", file),
             None => anyhow::bail!("usage: claude-hub open <file|dir>"),
+        },
+        Some("edit") => match arg(1) {
+            Some(file) if !file.starts_with('-') => edit(file),
+            _ => anyhow::bail!("usage: claude-hub edit <file>"),
         },
         Some("code") => send("code", arg(1).unwrap_or(".")),
         Some("copy") => copy(arg(1)),
@@ -134,6 +140,22 @@ fn send(action: &str, file: &str) -> anyhow::Result<()> {
     if browsers > 0 {
         let what = if action == "code" { "sent to VS Code via" } else { "shown in" };
         println!("{what} {browsers} browser window(s): {}", path.display());
+    }
+    Ok(())
+}
+
+/// `claude-hub edit <file>`: open the file in the editor in the browser's side panel.
+fn edit(file: &str) -> anyhow::Result<()> {
+    let path = paths::expand(file);
+    let path = if path.is_absolute() { path } else { std::env::current_dir()?.join(path) };
+    if !path.exists() {
+        std::fs::write(&path, "")?;
+    }
+    let path = std::fs::canonicalize(path)?;
+    anyhow::ensure!(path.is_file(), "not a file: {}", path.display());
+    let browsers = post("open", serde_json::json!({ "path": paths::display(&path), "edit": true }))?;
+    if browsers > 0 {
+        println!("opened in the editor in {browsers} browser window(s): {}", path.display());
     }
     Ok(())
 }
