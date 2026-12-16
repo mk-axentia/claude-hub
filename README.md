@@ -53,6 +53,15 @@ closing the browser does not affect the sessions; reopen the page and they are t
   video printed in a terminal are clickable and open in the preview panel (Markdown
   and text are rendered server-side). `claude-hub open <file|dir>` shows a file or a
   folder from any shell; Claude sessions started by the hub are told to use it.
+- Editor: **Edit** on a text file's preview (side panel or Files page) swaps it for Monaco,
+  VS Code's editor (loaded from cdn.jsdelivr.net on first use). Ctrl+S saves (JSON is formatted
+  first); saving refuses to overwrite a file that changed on disk since it was opened (e.g. by
+  Claude) unless you confirm. JSON gets syntax checks, a **Sort keys** action, and validation
+  against its `"$schema"` (fetched by the hub, as most schema hosts send no CORS headers).
+  Unsaved edits survive switching sessions/panels; leaving the page warns. **New file** (Alt+C,
+  sidebar) asks for a format and name and opens a draft kept in `~/.cache/claude-hub/scratch`
+  (saved as you type) until Ctrl+S asks where to save it. `claude-hub edit <file>` opens a file
+  in the editor from any shell (creating it if missing); Claude sessions are told to use it.
 - The side panel is per session: each session keeps its own preview, history and
   folder, restored when you switch to it or reload the page. A file shown from a
   session you are not looking at waits there instead of popping up. **☰** in the
@@ -128,6 +137,7 @@ claude-hub ls                   list sessions
 claude-hub attach <name|id>     attach in a terminal (e.g. over plain ssh)
 claude-hub new [claude|shell] [dir]
 claude-hub open <file|dir>      show a file in the preview / a folder on the Files page
+claude-hub edit <file>          open a file in the browser's editor (created if missing)
 claude-hub code [dir]           open in VS Code on the laptop (Remote-SSH, or locally)
 claude-hub copy [file]          pop up text (file or stdin) with a Copy button
 ```
@@ -138,6 +148,9 @@ The page gives a full shell as you. It binds to localhost, needs the token cooki
 rejects non-localhost `Host` headers (DNS rebinding) and cross-origin requests, and
 serves previewed files with `Content-Security-Policy: sandbox` so an HTML/SVG file
 cannot call the API (PDFs excepted: Chrome's viewer refuses to run sandboxed).
+The editor writes files through `PUT /api/edit` (same login, any path you can write, like the
+shell); `DELETE /api/edit` only removes drafts in the scratch folder. `/api/schema` fetches
+https URLs only (for `$schema`).
 Rendered previews (`/api/view`) allow no scripts at all. The web manifest, service
 worker and icons are served without login; they contain nothing private. The hub accepts `localhost` and `*.localhost` host names only. Opened
 ports (`<port>.<name>.localhost`) need their own cookie, set from the link on the Ports page

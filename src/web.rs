@@ -1,7 +1,7 @@
 //! HTTP + WebSocket server. Binds to localhost only; reach it through an SSH tunnel
 //! (Linux) or open it directly on the same machine (Windows).
 
-use crate::{forwards, history, issues, paths, peers, ports, prs, tmux, view};
+use crate::{edit, forwards, history, issues, paths, peers, ports, prs, tmux, view};
 use axum::{
     Json, Router,
     extract::{
@@ -129,6 +129,14 @@ pub async fn serve() -> anyhow::Result<()> {
         .route("/api/copy", post(copy_text))
         .route("/api/ls", get(list_dir))
         .route("/api/view", get(view_file))
+        .route("/api/schema", get(json_schema))
+        .route(
+            "/api/edit",
+            get(edit_load)
+                .put(edit_save)
+                .delete(edit_discard)
+                .layer(axum::extract::DefaultBodyLimit::max(MAX_FILE)),
+        )
         .route("/api/prs", get(pull_requests))
         .route("/api/prs/session", post(pr_session))
         .route("/api/issues", get(work_items))
@@ -772,6 +780,9 @@ struct OpenReq {
     path: String,
     #[serde(default)]
     session: String,
+    /// Open in the editor instead of the preview.
+    #[serde(default)]
+    edit: bool,
 }
 
 /// `claude-hub open <file>`: show a file in the browser's preview panel.
@@ -792,7 +803,7 @@ async fn open_file(State(app): State<App>, Json(req): Json<OpenReq>) -> Response
         save(&p);
         app.kick.notify_one();
     }
-    let msg = serde_json::json!({ "open": { "path": paths::display(&path), "dir": path.is_dir(), "session": req.session } });
+    let msg = serde_json::json!({ "open": { "path": paths::display(&path), "dir": path.is_dir(), "session": req.session, "edit": req.edit } });
     let delivered = app.opens.send(msg.to_string()).unwrap_or(0);
     Json(serde_json::json!({ "browsers": delivered })).into_response()
 }
@@ -868,6 +879,64 @@ async fn list_dir(Query(q): Query<FileQuery>) -> Response {
     let path = resolve(&q.path, q.cwd.as_deref());
     match tokio::task::spawn_blocking(move || view::list(&path)).await {
         Ok(Ok(listing)) => Json(listing).into_response(),
+        Ok(Err(e)) => err(e),
+        Err(e) => err(e.into()),
+    }
+}
+
+/// Load a text file for the editor (with its modification time, for conflict checks on save).
+async fn edit_load(Query(q): Query<FileQuery>) -> Response {
+    let path = resolve(&q.path, q.cwd.as_deref());
+    match tokio::task::spawn_blocking(move || edit::load(&path, MAX_FILE)).await {
+        Ok(Ok(loaded)) => Json(loaded).into_response(),
+        Ok(Err(e)) => err(e),
+        Err(e) => err(e.into()),
+    }
+}
+
+/// Save from the editor. 409 with `{"conflict": "changed" | "exists"}` instead of overwriting
+/// a file that changed on disk (or exists, for a new file) unless `force` is set.
+async fn edit_save(Query(q): Query<FileQuery>, Json(req): Json<edit::Save>) -> Response {
+    let path = resolve(&q.path, q.cwd.as_deref());
+    match tokio::task::spawn_blocking(move || edit::save(&path, &req)).await {
+        Ok(Ok(saved)) => Json(serde_json::json!({ "path": saved.path, "mtime": saved.mtime })).into_response(),
+        Ok(Err(edit::Error::Conflict(why))) => (StatusCode::CONFLICT, Json(serde_json::json!({ "conflict": why }))).into_response(),
+        Ok(Err(edit::Error::Other(e))) => err(e),
+        Err(e) => err(e.into()),
+    }
+}
+
+#[derive(Deserialize)]
+struct SchemaQuery {
+    url: String,
+}
+
+/// Fetch a JSON schema (`$schema` in an edited file) for the editor: browsers cannot fetch most
+/// schema hosts themselves (no CORS headers on their redirects).
+async fn json_schema(Query(q): Query<SchemaQuery>) -> Response {
+    if !q.url.starts_with("https://") {
+        return err(anyhow::anyhow!("only https schema URLs"));
+    }
+    let out = tokio::process::Command::new("curl")
+        .args(["-sSfL", "--proto", "=https", "--proto-redir", "=https", "-m", "15", "--max-filesize", "5000000", "--"])
+        .arg(&q.url)
+        .output()
+        .await;
+    match out {
+        Ok(o) if o.status.success() => match serde_json::from_slice::<serde_json::Value>(&o.stdout) {
+            Ok(v) => ([(header::CACHE_CONTROL, "max-age=3600")], Json(v)).into_response(),
+            Err(e) => err(anyhow::anyhow!("not JSON: {e}")),
+        },
+        Ok(o) => err(anyhow::anyhow!("{}", String::from_utf8_lossy(&o.stderr).trim())),
+        Err(e) => err(e.into()),
+    }
+}
+
+/// Throw away an unsaved new file (scratch folder only).
+async fn edit_discard(Query(q): Query<FileQuery>) -> Response {
+    let path = resolve(&q.path, q.cwd.as_deref());
+    match tokio::task::spawn_blocking(move || edit::discard(&path)).await {
+        Ok(Ok(())) => StatusCode::NO_CONTENT.into_response(),
         Ok(Err(e)) => err(e),
         Err(e) => err(e.into()),
     }

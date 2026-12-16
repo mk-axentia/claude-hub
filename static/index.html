@@ -51,6 +51,11 @@
     <span id="ports-count" class="age"></span>
     <span class="key">Alt+O</span>
   </div>
+  <div id="newfile-nav" class="item nav" title="New file in the editor; kept as a draft under ~/.cache/claude-hub/scratch until you save it (Alt+C)">
+    <svg class="nav-ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 1.5h5.5L13 5v9.5H4z"/><path d="M9.5 1.5V5H13M8.5 8v4M6.5 10h4"/></svg>
+    <div class="txt"><div class="name">New file</div></div>
+    <span class="key">Alt+C</span>
+  </div>
   <div id="paste-nav" class="item nav" title="Paste big text into a file and give the session its path, so it stays out of the prompt (Alt+V)">
     <svg class="nav-ico" viewBox="0 0 16 16" aria-hidden="true"><rect x="3" y="3" width="10" height="11.5" rx="1.2"/><rect x="5.5" y="1.5" width="5" height="3" rx=".8"/></svg>
     <div class="txt"><div class="name">Paste as file</div></div>
@@ -105,6 +110,7 @@
       <div id="fx-pv">
         <header>
           <span id="fx-name"></span>
+          <button id="fx-edit" title="Edit this file (E)">Edit</button>
           <button id="fx-show" title="Show in the session's side panel and list it under the session">Show in session</button>
           <button id="fx-pv-code" class="icon" title="Open in VS Code">⧉</button>
           <a id="fx-tab" target="_blank" rel="noopener" title="Open in new tab">↗</a>
@@ -157,6 +163,7 @@
       <span id="pv-pos"></span>
       <button id="pv-next" class="icon" title="Next file">›</button>
       <span id="pv-name"></span>
+      <button id="pv-edit" title="Edit this file (E)">Edit</button>
       <button id="pv-list" class="icon" title="Files shown in this session">☰</button>
       <button id="pv-code" class="icon" title="Open in VS Code">⧉</button>
       <a id="pv-tab" target="_blank" rel="noopener" title="Open in new tab">↗</a>
@@ -190,6 +197,19 @@
       <span id="paste-size"></span>
       <button type="button" onclick="this.closest('dialog').close()">Cancel</button>
       <button value="ok" id="paste-ok" class="primary">Save + insert path</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="newfile">
+  <form method="dialog">
+    <h3>New file</h3>
+    <p>Kept as a draft under ~/.cache/claude-hub/scratch (saved as you type) until Ctrl+S asks where to save it.</p>
+    <label class="row">Format <select id="nf-format"></select></label>
+    <label class="row">Name <input id="nf-name" autocomplete="off" spellcheck="false" placeholder="untitled"></label>
+    <div class="actions">
+      <button type="button" onclick="this.closest('dialog').close()">Cancel</button>
+      <button value="ok" class="primary">Create</button>
     </div>
   </form>
 </dialog>
