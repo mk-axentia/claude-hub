@@ -93,7 +93,7 @@ fn main() -> anyhow::Result<()> {
         Some("new") => {
             let launch = match arg(1).unwrap_or("claude") {
                 "shell" => tmux::Launch::Shell,
-                _ => tmux::Launch::Claude { resume: None, cont: false, prompt: String::new(), initial: String::new() },
+                _ => tmux::Launch::Claude { resume: None, cont: false, prompt: String::new(), initial: String::new(), foundry: false },
             };
             let cwd = match arg(2) {
                 Some(d) => d.to_string(),

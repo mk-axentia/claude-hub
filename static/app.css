@@ -328,3 +328,4 @@ body.touch #terms { bottom: var(--cb-h, 90px); }
 #cb-send { padding: 9px 14px; font-size: 15px; border-radius: 8px; border: 0; background: var(--accent); color: #fff; }
 body.page #compose { display: none; }
 body.touch .key, body.touch #keys-btn { display: none !important; }
+.hubtag.foundry { border-color: var(--waiting); color: var(--waiting); }

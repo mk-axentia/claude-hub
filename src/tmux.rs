@@ -111,6 +111,8 @@ pub struct Live {
     pub parent: String,
     /// Links worked on in this session (PRs, artifacts), oldest first.
     pub links: Vec<Link>,
+    /// Claude runs via `claude-foundry` (Azure AI Foundry) instead of `claude`.
+    pub foundry: bool,
 }
 
 const FIELDS: &[&str] = &[
@@ -130,6 +132,7 @@ const FIELDS: &[&str] = &[
     "@hub_parent",
     "@hub_links",
     "@hub_auto_name",
+    "@hub_foundry",
 ];
 
 pub fn list() -> Vec<Live> {
@@ -183,6 +186,7 @@ pub fn list() -> Vec<Live> {
                 reason: f[12].into(),
                 parent: f[13].into(),
                 links: crate::hook::parse_links(f[14]).into_iter().map(|(url, title)| Link { url, title }).collect(),
+                foundry: f[16] == "1",
             })
         })
         .collect();
@@ -226,7 +230,26 @@ pub enum Launch {
     Shell,
     /// `prompt` is appended to the hub's system prompt; `initial` (if any) is sent as the
     /// first user message.
-    Claude { resume: Option<String>, cont: bool, prompt: String, initial: String },
+    Claude { resume: Option<String>, cont: bool, prompt: String, initial: String, foundry: bool },
+}
+
+/// Fish command line that starts Claude for a hub session.
+fn claude_script(resume: &str, cont: bool, prompt: &str, initial: &str, foundry: bool) -> String {
+    let mut script = format!(
+        "exec {} --settings {} --append-system-prompt {}",
+        if foundry { "claude-foundry" } else { "claude" },
+        fish_quote(&paths::hooks_settings().to_string_lossy()),
+        fish_quote(&format!("{}{prompt}", paths::hub_prompt())),
+    );
+    if !resume.is_empty() {
+        script += &format!(" --resume {}", fish_quote(resume));
+    } else if cont {
+        script += " --continue";
+    }
+    if !initial.is_empty() {
+        script += &format!(" -- {}", fish_quote(initial));
+    }
+    script
 }
 
 /// Fish single-quoted string.
@@ -245,22 +268,12 @@ pub fn new_session(launch: Launch, name: &str, cwd: &str) -> anyhow::Result<Stri
         .filter(|c| !c.is_control())
         .take(60)
         .collect();
+    let mut extra = None;
     let (kind, program) = match launch {
         Launch::Shell => ("shell", vec!["fish".to_string(), "-l".into()]),
-        Launch::Claude { resume, cont, prompt, initial } => {
-            let mut script = format!(
-                "exec claude --settings {} --append-system-prompt {}",
-                fish_quote(&paths::hooks_settings().to_string_lossy()),
-                fish_quote(&format!("{}{prompt}", paths::hub_prompt())),
-            );
-            if let Some(sid) = resume.filter(|s| !s.is_empty()) {
-                script += &format!(" --resume {}", fish_quote(&sid));
-            } else if cont {
-                script += " --continue";
-            }
-            if !initial.is_empty() {
-                script += &format!(" -- {}", fish_quote(&initial));
-            }
+        Launch::Claude { resume, cont, prompt, initial, foundry } => {
+            extra = Some((prompt.clone(), foundry));
+            let script = claude_script(&resume.unwrap_or_default(), cont, &prompt, &initial, foundry);
             ("claude", vec!["fish".into(), "-l".into(), "-c".into(), script])
         }
     };
@@ -295,7 +308,29 @@ pub fn new_session(launch: Launch, name: &str, cwd: &str) -> anyhow::Result<Stri
     }
     set_option(&id, "@hub_kind", kind)?;
     set_option(&id, "@hub_since", &now_ms().to_string())?;
+    if let Some((prompt, foundry)) = extra {
+        set_option(&id, "@hub_prompt", &prompt)?;
+        set_option(&id, "@hub_foundry", if foundry { "1" } else { "0" })?;
+    }
     Ok(id)
+}
+
+/// Restarts a Claude session's conversation under `claude-foundry` (or back under
+/// `claude`), keeping the hub session.
+pub fn switch_claude(id: &str, foundry: bool) -> anyhow::Result<()> {
+    let target = format!("={id}:");
+    anyhow::ensure!(get_option(id, "@hub_kind") == "claude", "not a Claude session");
+    let sid = get_option(id, "@claude_sid");
+    anyhow::ensure!(!sid.is_empty(), "Claude has not started yet");
+    let cwd = run(&["display-message", "-p", "-t", &target, "#{pane_current_path}"])?;
+    let script = claude_script(&sid, false, &get_option(id, "@hub_prompt"), "", foundry);
+    run(&[
+        "respawn-pane", "-k", "-t", &target, "-c", cwd.trim(), "-e", &format!("HUB_ID={id}"),
+        "fish", "-l", "-c", &script,
+    ])?;
+    set_option(id, "@hub_foundry", if foundry { "1" } else { "0" })?;
+    set_option(id, "@hub_status", "")?;
+    set_option(id, "@hub_reason", "")
 }
 
 pub fn kill(id: &str) -> anyhow::Result<()> {
