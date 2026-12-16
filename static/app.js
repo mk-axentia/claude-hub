@@ -502,6 +502,7 @@ const SHORTCUTS = [
     ['Alt+V', 'Paste big text as a file: the session gets only its path'],
     ['Alt+C', 'New file in the editor (a draft until Ctrl+S saves it somewhere)'],
     ['Ctrl+S', 'Editor: save (JSON is formatted first)'],
+    ['E / Esc', 'Files page: edit the selected file / back to its preview (unsaved edits are kept)'],
     ['Alt+Y', 'Switch the Claude session to Foundry (founder token) and back; resumes the conversation'],
     ['Alt+←', 'Close the side panel'],
     ['Esc', 'Close preview (when focused) or page'],
@@ -1371,6 +1372,7 @@ function fxKey(e) {
   else if (e.key === 'Enter' || e.key === 'ArrowRight') { if (fx.entries?.[fx.sel]?.dir) rows[fx.sel].click(); }
   else if (e.key === 'Backspace' || e.key === 'ArrowLeft') $('#fx-up').click();
   else if (e.key === '/') $('#fx-q').focus();
+  else if ((e.key === 'e' || e.key === 'E') && fxEditable()) fxEdit(true);
   else if (e.key.length === 1 && e.key !== ' ') { $('#fx-q').focus(); return false; } // type-ahead: the key lands in the filter
   else return false;
   return true;
@@ -1405,12 +1407,20 @@ searchKeys('fx', (e) => {
   if (['ArrowDown', 'ArrowUp', 'PageDown', 'PageUp', 'Enter'].includes(e.key) || (e.key === 'Backspace' && !$('#fx-q').value)) return fxKey(e);
   return false;
 });
-$('#fx-edit').onclick = () => {
-  fx.edit = !fx.edit;
+/** The file selected on the Files page, if the editor can open it. */
+function fxEditable() {
   const e = fx.entries?.[fx.sel];
+  return e && !e.dir && canEdit(e.path);
+}
+
+/** Files page: edit the selected file (E; the editor takes focus) or back to its preview (Esc). */
+function fxEdit(on) {
+  fx.edit = on;
   fx.shownPath = null;
-  fxPreview(e);
-};
+  fxPreview(fx.entries?.[fx.sel]);
+  if (!on) $('#fx-list').focus();
+}
+$('#fx-edit').onclick = () => fxEdit(!fx.edit);
 $('#pv-edit').onclick = () => { const h = pvh(); const x = h.list[h.index]; if (x) { x.edit = !x.edit; showPreview(); } };
 $('#fx-show').onclick = () => { if (fx.shownPath) openFile(fx.shownPath); };
 $('#fx-pv-code').onclick = () => { if (fx.shownPath) openInCode(fx.shownPath, undefined, fx.hub); };
@@ -1937,7 +1947,11 @@ $('#pv-close').onclick = closePreview;
 $('#pv-prev').onclick = () => { const h = pvh(); if (h.index > 0) { h.index--; showPreview(); } };
 $('#pv-next').onclick = () => { const h = pvh(); if (h.index < h.list.length - 1) { h.index++; showPreview(); } };
 document.addEventListener('keydown', (e) => {
-  if (e.key === 'Escape' && e.target.closest?.('.monaco-editor')) return;
+  // Esc in the editor (when it had nothing of its own to close): back to the preview on the Files page.
+  if (e.key === 'Escape' && e.target.closest?.('.monaco-editor')) {
+    if (page === 'files' && e.target.closest('#fx-body')) fxEdit(false);
+    return;
+  }
   if (e.key === 'Escape' && page && !document.querySelector('dialog[open]')) {
     closePage();
     return;
