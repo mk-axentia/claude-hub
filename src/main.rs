@@ -82,7 +82,7 @@ fn main() -> anyhow::Result<()> {
         },
         Some("edit") => match arg(1) {
             Some(file) if !file.starts_with('-') => edit(file),
-            None => anyhow::bail!("usage: claude-hub edit <file>"),
+            _ => anyhow::bail!("usage: claude-hub edit <file>"),
         },
         Some("code") => send("code", arg(1).unwrap_or(".")),
         Some("copy") => copy(arg(1)),
