@@ -78,9 +78,9 @@ function renderUsage(u) {
     const total = (c) => c.input + c.output + c.cache_read + c.cache_write;
     const line = (name, c) => `${name}: ${fmtTok(total(c))} (in ${fmtTok(c.input)}, out ${fmtTok(c.output)}, `
       + `cache read ${fmtTok(c.cache_read)}, cache write ${fmtTok(c.cache_write)})`;
-    const tip = ['Tokens in this machine\'s Claude transcripts, cache included', line('24 h', tok.day),
+    const tip = ['Claude tokens on this machine, cache included', line('All time', tok.all), line('24 h', tok.day),
       line('7 days', tok.week), line('30 days', tok.month)].join('\n');
-    rows.push(`<div class="tok" title="${tip}"><b>${fmtTok(total(tok.day))}</b> tok/24 h</div>`);
+    rows.push(`<div class="tok" title="${tip}"><b>${fmtTok(total(tok.all))}</b> tokens</div>`);
   }
   const html = rows.join('');
   if (box.dataset.html !== html) { box.innerHTML = html; box.dataset.html = html; }

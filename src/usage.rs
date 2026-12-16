@@ -180,7 +180,36 @@ impl Tokens {
             }
             c.json()
         };
-        serde_json::json!({ "day": sum(24), "week": sum(24 * 7), "month": sum(24 * 30) })
+        serde_json::json!({ "day": sum(24), "week": sum(24 * 7), "month": sum(24 * 30), "all": self.all_time().json() })
+    }
+
+    /// Lifetime totals: Claude Code's own stats cache (it outlives the transcripts, which
+    /// Claude Code deletes after ~30 days) up to the day it was last computed, plus the
+    /// transcripts after that day.
+    fn all_time(&self) -> Counts {
+        let mut c = Counts::default();
+        let mut from = 0;
+        let stats = std::fs::read_to_string(paths::home().join(".claude/stats-cache.json")).ok();
+        let stats: serde_json::Value = stats.and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+        let last = stats["lastComputedDate"].as_str().and_then(|d| parse_iso(&format!("{d}T00:00:00Z")));
+        if let (Some(last), Some(models)) = (last, stats["modelUsage"].as_object()) {
+            from = (last + 86400) / 3600;
+            for m in models.values() {
+                let n = |k: &str| m[k].as_u64().unwrap_or(0);
+                c.add(&Counts {
+                    input: n("inputTokens"),
+                    output: n("outputTokens"),
+                    cache_read: n("cacheReadInputTokens"),
+                    cache_write: n("cacheCreationInputTokens"),
+                });
+            }
+        }
+        for (h, v) in &self.hours {
+            if *h >= from {
+                c.add(v);
+            }
+        }
+        c
     }
 }
 

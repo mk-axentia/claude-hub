@@ -95,7 +95,7 @@ button .key { margin-left: 4px; }
 #usage .bar i { display: block; height: 100%; background: var(--idle); }
 #usage .bar i.warn { background: var(--waiting); }
 #usage .bar i.full { background: var(--err); }
-#usage .tok { white-space: nowrap; padding-bottom: 6px; }
+#usage .tok { white-space: nowrap; padding-bottom: 6px; margin-left: auto; }
 #usage .stale { opacity: .55; }
 footer { border-top: 1px solid var(--line); padding: 6px 12px; color: var(--dim); font-size: 11px;
   display: flex; flex-direction: column; }
