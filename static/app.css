@@ -87,6 +87,16 @@ button .key { margin-left: 4px; }
 #ended-box summary { cursor: pointer; color: var(--dim); padding: 2px 6px; }
 #ended .item { cursor: default; }
 #ended .item button { padding: 1px 8px; font-size: 12px; }
+#usage { border-top: 1px solid var(--line); padding: 5px 12px 6px; color: var(--dim); font-size: 11px;
+  display: flex; gap: 12px; align-items: flex-end; }
+#usage .lim { flex: 1; min-width: 0; }
+#usage b { color: var(--fg); font-weight: 600; font-variant-numeric: tabular-nums; }
+#usage .bar { height: 3px; margin-top: 3px; border-radius: 2px; background: var(--line); overflow: hidden; }
+#usage .bar i { display: block; height: 100%; background: var(--idle); }
+#usage .bar i.warn { background: var(--waiting); }
+#usage .bar i.full { background: var(--err); }
+#usage .tok { white-space: nowrap; padding-bottom: 6px; margin-left: auto; }
+#usage .stale { opacity: .55; }
 footer { border-top: 1px solid var(--line); padding: 6px 12px; color: var(--dim); font-size: 11px;
   display: flex; flex-direction: column; }
 

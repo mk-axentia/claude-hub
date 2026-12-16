@@ -41,8 +41,50 @@ function connectEvents() {
     checkBuild(msg.build);
     state = msg;
     onState();
+    renderUsage(msg.usage);
   };
   ws.onclose = () => { $('#conn').classList.remove('ok'); setTimeout(connectEvents, 1000); };
+}
+
+// ------------------------------------------------------------ usage
+
+// Subscription limits (from hub sessions' status line) and transcript token totals.
+function renderUsage(u) {
+  const box = $('#usage');
+  const windows = u?.limits?.windows || {};
+  const tok = u?.tokens;
+  const rows = [];
+  const fmtTok = (n) => n >= 1e9 ? (n / 1e9).toFixed(1) + 'B' : n >= 1e8 ? Math.round(n / 1e6) + 'M' : n >= 1e6 ? (n / 1e6).toFixed(1) + 'M'
+    : n >= 1e3 ? Math.round(n / 1e3) + 'k' : String(n);
+  const resets = (s) => {
+    const d = new Date(s * 1000), now = new Date();
+    const hm = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    return d.toDateString() === now.toDateString() ? hm : d.toLocaleDateString([], { weekday: 'short' }) + ' ' + hm;
+  };
+  const ago = u?.limits?.at ? Math.round((Date.now() / 1000 - u.limits.at) / 60) : null;
+  const seen = ago == null ? '' : ago < 1 ? 'just now' : ago < 60 ? `${ago} min ago` : `${Math.round(ago / 60)} h ago`;
+  // Older than 15 minutes: no hub Claude session has drawn its status line since.
+  const stale = ago != null && ago > 15 ? ' stale' : '';
+  for (const [key, label] of [['five_hour', 'Session'], ['seven_day', 'Weekly']]) {
+    const w = windows[key];
+    if (!w) continue;
+    const pct = Math.min(100, Math.round(w.used_percentage));
+    const cls = pct >= 90 ? 'full' : pct >= 70 ? 'warn' : '';
+    const tip = `${label} limit ${w.used_percentage.toFixed(1)}% used, resets ${resets(w.resets_at)} (seen ${seen})`;
+    rows.push(`<div class="lim${stale}" title="${tip}">${label} <b>${pct}%</b>`
+      + `<div class="bar"><i class="${cls}" style="width:${pct}%"></i></div></div>`);
+  }
+  if (tok?.day) {
+    const total = (c) => c.input + c.output + c.cache_read + c.cache_write;
+    const line = (name, c) => `${name}: ${fmtTok(total(c))} (in ${fmtTok(c.input)}, out ${fmtTok(c.output)}, `
+      + `cache read ${fmtTok(c.cache_read)}, cache write ${fmtTok(c.cache_write)})`;
+    const tip = ['Claude tokens on this machine, cache included', line('All time', tok.all), line('24 h', tok.day),
+      line('7 days', tok.week), line('30 days', tok.month)].join('\n');
+    rows.push(`<div class="tok" title="${tip}"><b>${fmtTok(total(tok.all))}</b> tokens</div>`);
+  }
+  const html = rows.join('');
+  if (box.dataset.html !== html) { box.innerHTML = html; box.dataset.html = html; }
+  box.hidden = !html;
 }
 
 // ------------------------------------------------------------ self-update

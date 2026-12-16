@@ -83,7 +83,9 @@ fn hooks_settings() -> anyhow::Result<String> {
         }
         hooks.insert(event.into(), serde_json::Value::Array(vec![entry]));
     }
-    Ok(serde_json::to_string_pretty(&serde_json::json!({ "hooks": hooks }))?)
+    // The status line reports the subscription usage limits; it runs the user's own one too.
+    let status_line = serde_json::json!({ "type": "command", "command": format!("'{exe}' statusline") });
+    Ok(serde_json::to_string_pretty(&serde_json::json!({ "hooks": hooks, "statusLine": status_line }))?)
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]

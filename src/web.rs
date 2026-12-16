@@ -1,7 +1,7 @@
 //! HTTP + WebSocket server. Binds to localhost only; reach it through an SSH tunnel
 //! (Linux) or open it directly on the same machine (Windows).
 
-use crate::{edit, forwards, history, issues, paths, peers, ports, prs, tmux, view};
+use crate::{edit, forwards, history, issues, paths, peers, ports, prs, tmux, usage, view};
 use axum::{
     Json, Router,
     extract::{
@@ -45,6 +45,8 @@ struct App {
     kick: Arc<tokio::sync::Notify>,
     opens: tokio::sync::broadcast::Sender<String>,
     peers: peers::Peers,
+    /// Token totals from the transcripts, refreshed in the background.
+    tokens: Arc<std::sync::Mutex<serde_json::Value>>,
 }
 
 #[derive(Serialize, Deserialize, Default, Clone, PartialEq)]
@@ -109,7 +111,9 @@ pub async fn serve() -> anyhow::Result<()> {
         peers: peers::Peers::start(kick.clone(), opens.clone()),
         kick,
         opens,
+        tokens: Default::default(),
     };
+    tokio::spawn(count_tokens(app.tokens.clone()));
     tokio::spawn(poll(app.clone(), tx));
 
     let router = Router::new()
@@ -429,6 +433,7 @@ async fn poll(app: App, tx: watch::Sender<Arc<String>>) {
             let mut state = serde_json::json!({
                 "build": build_id(), "host": host, "home": home, "platform": platform, "access": access, "default_cwd": default_cwd,
                 "sessions": live, "ended": p.ended, "shown": p.shown, "copies": p.copies,
+                "usage": { "limits": usage::limits(), "tokens": app.tokens.lock().unwrap().clone() },
             });
             app.peers.merge(&mut state);
             state.to_string()
@@ -437,6 +442,25 @@ async fn poll(app: App, tx: watch::Sender<Arc<String>>) {
             tx.send_replace(Arc::new(json));
         }
         let _ = tokio::time::timeout(Duration::from_millis(700), app.kick.notified()).await;
+    }
+}
+
+/// Keep the token totals current (the first scan reads every transcript, later ones only
+/// what was appended).
+async fn count_tokens(out: Arc<std::sync::Mutex<serde_json::Value>>) {
+    let tokens = Arc::new(std::sync::Mutex::new(usage::Tokens::default()));
+    loop {
+        let t = tokens.clone();
+        if let Ok(summary) = tokio::task::spawn_blocking(move || {
+            let mut t = t.lock().unwrap();
+            t.scan();
+            t.summary()
+        })
+        .await
+        {
+            *out.lock().unwrap() = summary;
+        }
+        tokio::time::sleep(Duration::from_secs(30)).await;
     }
 }
 
