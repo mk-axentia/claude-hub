@@ -1,3 +1,4 @@
+mod chat;
 mod edit;
 mod forwards;
 mod history;
@@ -13,6 +14,7 @@ mod tmux;
 #[cfg(windows)]
 #[path = "conpty.rs"]
 mod tmux;
+mod todos;
 mod usage;
 mod view;
 mod web;

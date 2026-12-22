@@ -139,6 +139,8 @@ function onState() {
   for (const id of [...unseen]) if (!ids.has(id)) unseen.delete(id);
   for (const id of [...drawerOpen]) if (!ids.has(id) || !companion(id)) { if (!firstState) { drawerOpen.delete(id); saveDrawers(); } }
   if (!firstState) layout();
+  // A peer that is offline hides its sessions for a while: keep their drafts.
+  for (const id of [...drafts.keys()]) if (!ids.has(id) && !hubOf(id) && !firstState) { drafts.delete(id); saveDrafts(); }
   // The current session ended: move to its nearest neighbour in the list (the next one, else the previous).
   if (current && !ids.has(current) && !firstState) {
     const i = listOrder.indexOf(current);
@@ -171,7 +173,7 @@ function nextPending(except) {
 {
   const box = $('#auto-next');
   box.checked = localStorageGet('autoNext') === '1';
-  box.onchange = () => { localStorageSet('autoNext', box.checked ? '1' : '0'); terms.get(current)?.term.focus(); };
+  box.onchange = () => { localStorageSet('autoNext', box.checked ? '1' : '0'); focusSession(); };
 }
 
 const WAITING = {
@@ -229,6 +231,7 @@ function el(tag, attrs = {}, ...kids) {
 
 function render() {
   renderFoundryNav();
+  showComposer();
   const list = $('#list');
   list.replaceChildren();
   const [claude, shells] = ordered();
@@ -300,6 +303,7 @@ function render() {
   $('#issues-nav').classList.toggle('active', page === 'issues');
   $('#files-nav').classList.toggle('active', page === 'files');
   $('#ports-nav').classList.toggle('active', page === 'ports');
+  renderTodos();
 }
 
 setInterval(render, 30000);
@@ -367,7 +371,7 @@ function connectTerm(t) {
     ws.send(JSON.stringify({ cols: t.term.cols, rows: t.term.rows }));
     if (t.id === current) $('#overlay').hidden = true;
   };
-  ws.onmessage = (e) => t.term.write(new Uint8Array(e.data));
+  ws.onmessage = (e) => t.term.write(new Uint8Array(e.data), () => { if (t.id === current) readModeSoon(); });
   ws.onclose = () => {
     if (!terms.has(t.id) || t.ws !== ws) return;
     if (!state.sessions.some((s) => s.id === t.id)) return;
@@ -408,12 +412,16 @@ function select(id) {
     safeFit(t);
     if (!t.ws || t.ws.readyState > 1) connectTerm(t);
   }
+  peek = false;
+  cameFromTerminal = false;
+  showComposer();
   layout();
   if (panelFor !== id) restorePanel();
   $('#overlay').hidden = !t.ws || t.ws.readyState === 1 || t.ws.readyState === 0;
   if (window.matchMedia('(max-width: 760px)').matches) document.body.classList.add('side-hidden');
-  t.term.focus();
+  focusSession();
   render();
+  pollChat();
   showPendingCopy();
 }
 
@@ -464,7 +472,7 @@ async function toggleShell() {
       drawerOpen.delete(s.id);
       saveDrawers();
       layout();
-      terms.get(s.id)?.term.focus();
+      focusSession();
     } else {
       shTerm?.term.focus();
     }
@@ -514,7 +522,7 @@ window.addEventListener('focus', () => {
   unseen.delete(current);
   render();
   // A full-screen page keeps the keys; the terminal under it is hidden.
-  if (!page) terms.get(current)?.term.focus();
+  if (!page && !document.activeElement?.closest('.term, #composer')) focusSession();
 });
 document.addEventListener('visibilitychange', () => {
   if (!document.hidden && current) { unseen.delete(current); render(); }
@@ -539,7 +547,8 @@ const SHORTCUTS = [
     ['Alt+F', 'Toggle the Files page'],
     ['Alt+P', 'Toggle your open pull requests'],
     ['Alt+I', 'Toggle your Azure DevOps work items'],
-    ['Alt+C / Alt+R / Alt+→', 'PR / work item page: Claude, Review, linked session for the selected row'],
+    ['Alt+D', 'Toggle your TODOs'],
+    ['Alt+C / Alt+R / Alt+→', 'PR / work item / TODO page: Claude, Review (TODO: Resolve), linked session for the selected row'],
     ['Alt+O', 'Toggle the Ports page'],
     ['Alt+V', 'Paste big text as a file: the session gets only its path'],
     ['Alt+C', 'New file in the editor (a draft until Ctrl+S saves it somewhere)'],
@@ -550,7 +559,21 @@ const SHORTCUTS = [
     ['Esc', 'Close preview (when focused) or page'],
     ['↑ ↓ Enter Backspace', 'Files page: move (previews on the right), open folder or edit file, parent folder (also ← →, Home/End, PgUp/PgDn)'],
     ['↑ ↓ Enter C R →', 'PR / work item pages: move, open in browser, new Claude session, Review (PRs), go to its session (also Home/End, PgUp/PgDn)'],
+    ['↑ ↓ Enter Space C R → Del', 'TODO page: move, edit, mark done, chat, resolve, go to its session, delete'],
     ['F1 / Alt+?', 'This list'],
+  ]],
+  ['Prompt box (Claude sessions)', [
+    ['Enter / Shift+Enter', 'Send / newline'],
+    ['Alt+K', 'Switch between the prompt box and the terminal'],
+    ['Alt+Shift+K', 'Hide or show the prompt box'],
+    ['Alt+L', 'Chat view or terminal view'],
+    ['PgUp / PgDn', 'Scroll the chat'],
+    ['Tab / →', 'Use the suggested prompt (grey text in the empty box)'],
+    ['Shift+Tab', 'Next permission mode'],
+    ['Esc', 'Stop Claude while it is working'],
+    ['↑ ↓', 'Earlier prompts sent from the box (when it is empty)'],
+    ['/ or !', 'As first character: continue in the terminal, which has the command menu'],
+    ['Ctrl+Enter', 'Send even though Claude is waiting for an answer in the terminal'],
   ]],
   ['Terminal', [
     ['Shift+Enter', 'Newline in Claude\'s prompt'],
@@ -575,7 +598,7 @@ function showKeys() {
 $('#keys-btn').onclick = showKeys;
 $('#update-btn').onclick = hardReload;
 $('#reload-btn').onclick = hardReload;
-$('#keys').addEventListener('close', () => terms.get(current)?.term.focus());
+$('#keys').addEventListener('close', () => focusSession());
 
 // `claude-hub copy` from a session you are not looking at waits until you switch to it.
 // copySeen: session id -> time of its newest copy popup already shown (survives reloads).
@@ -652,7 +675,7 @@ $('#paste').addEventListener('close', () => {
   const v = $('#paste-text').value;
   $('#paste-text').value = '';
   if ($('#paste').returnValue === 'ok' && v) uploadFiles([new File([v], 'paste.txt', { type: 'text/plain' })]);
-  else terms.get(current)?.term.focus();
+  else focusSession();
 });
 $('#paste-nav').onclick = pasteAsFile;
 
@@ -716,7 +739,7 @@ $('#copy-btn').onclick = async () => {
     toast('Copied');
   } catch (e) { toast(`Copy failed: ${e.message}`, true); }
 };
-$('#copy').addEventListener('close', () => terms.get(current)?.term.focus());
+$('#copy').addEventListener('close', () => focusSession());
 
 function globalShortcut(e) {
   if (e.type === 'keydown' && e.code === 'F1' && !e.ctrlKey && !e.altKey) { showKeys(); return true; }
@@ -742,9 +765,12 @@ function globalShortcut(e) {
   if (e.code === 'KeyF') { toggleFiles(); return true; }
   if (e.code === 'KeyP') { togglePrs(); return true; }
   if (e.code === 'KeyI') { toggleIssues(); return true; }
+  if (e.code === 'KeyD') { toggleTodos(); return true; }
   if (e.code === 'KeyO') { togglePorts(); return true; }
   if (e.code === 'KeyV') { pasteAsFile(); return true; }
-  if (e.code === 'KeyC' && page !== 'prs' && page !== 'issues') { newFile(); return true; }
+  if (e.code === 'KeyC' && !['prs', 'issues', 'todos'].includes(page)) { newFile(); return true; }
+  if (e.code === 'KeyL') { toggleChat(); return true; }
+  if (e.code === 'KeyK') { toggleComposer(e.shiftKey); return true; }
   if (e.code === 'KeyY') { switchFoundry(); return true; }
   if (e.code === 'KeyE') { toggleEdit(); return true; }
   if (e.code === 'KeyJ') {
@@ -862,7 +888,7 @@ function ask({ title, text = '', value, ok = 'OK', danger = false }) {
   d.showModal();
   if (value !== undefined) input.select(); else $('#ask-ok').focus();
   return new Promise((resolve) => d.addEventListener('close', () => {
-    terms.get(current)?.term.focus();
+    focusSession();
     resolve(d.returnValue === 'ok' ? (value !== undefined ? input.value : true) : null);
   }, { once: true }));
 }
@@ -1002,7 +1028,7 @@ $('#dlg-form').addEventListener('submit', async (e) => {
     $('#dlg-ok').disabled = false;
   }
 });
-dlg.addEventListener('close', () => terms.get(current)?.term.focus());
+dlg.addEventListener('close', () => focusSession());
 
 $('#new-claude').onclick = () => openDialog('claude');
 $('#new-shell').onclick = () => openDialog('shell');
@@ -1193,7 +1219,7 @@ function showFile(body, path, cwd, hub = '', edit = false) {
 function closePreview() {
   savePanel(null);
   hidePanel();
-  terms.get(current)?.term.focus();
+  focusSession();
 }
 
 function hidePanel() {
@@ -1480,7 +1506,7 @@ $('#pv-code').onclick = () => { const { list, index } = pvh(); const h = list[in
 
 const prs = { data: null, at: 0, loading: null };
 const PR_STALE_MS = 2 * 60 * 1000;
-let page = null; // 'prs' / 'issues' / 'files' / 'ports' while a full-screen page covers the terminal
+let page = null; // 'prs' / 'issues' / 'todos' / 'files' / 'ports' while a full-screen page covers the terminal
 
 function togglePrs() {
   if (page === 'prs') closePage(); else showPrs();
@@ -1497,13 +1523,14 @@ function showPrs(refresh) {
   if (refresh || !prs.data || Date.now() - prs.at > PR_STALE_MS) loadPrs();
 }
 
-/** Cover the terminal with full-screen page `name` ('prs', 'issues', 'files' or 'ports'). */
+/** Cover the terminal with full-screen page `name` ('prs', 'issues', 'todos', 'files' or 'ports'). */
 function openPage(name) {
   if (page === name) return;
   page = name;
   document.body.classList.add('page');
   $('#prs').hidden = name !== 'prs';
   $('#issues').hidden = name !== 'issues';
+  $('#todos').hidden = name !== 'todos';
   $('#files').hidden = name !== 'files';
   $('#ports').hidden = name !== 'ports';
   if (window.matchMedia('(max-width: 760px)').matches) document.body.classList.add('side-hidden');
@@ -1516,11 +1543,12 @@ function closePage() {
   document.body.classList.remove('page');
   $('#prs').hidden = true;
   $('#issues').hidden = true;
+  $('#todos').hidden = true;
   $('#files').hidden = true;
   $('#ports').hidden = true;
   fitCurrent();
   render();
-  terms.get(current)?.term.focus();
+  focusSession();
 }
 
 async function loadPrs() {
@@ -1742,7 +1770,154 @@ function drawIssues() {
 
 $('#issues-q').oninput = () => { if (issues.data) drawIssues(); };
 
-// ------------------------------------------------------------ PR / work item page keys
+// ------------------------------------------------------------ TODOs
+
+// The list itself is part of the hub's state (state.todos), so every window follows changes.
+let todosDrawn = ''; // what the page shows now: other state changes leave its rows alone
+
+function toggleTodos() {
+  if (page === 'todos') closePage(); else showTodos();
+}
+$('#todos-nav').onclick = () => showTodos();
+$('#todos-close').onclick = () => closePage();
+
+/** Full-screen page of the user's TODOs. */
+function showTodos() {
+  if (page === 'todos') return;
+  const cwd = defaultCwd('');
+  $('#todos-cwd').value = cwd === (state.default_cwd || '~/hub') ? '' : cwd;
+  $('#todos-q').value = '';
+  todosDrawn = '';
+  openPage('todos');
+  if (!document.body.classList.contains('touch')) $('#todos-text').focus();
+  api('GET', '/api/dirs').then((dirs) => $('#todo-dirs').replaceChildren(...dirs.map((d) => el('option', { value: d })))).catch(() => {});
+}
+
+/** Count in the sidebar, and the page when it is open. */
+function renderTodos() {
+  $('#todos-nav').classList.toggle('active', page === 'todos');
+  const n = (state.todos || []).filter((t) => !t.done).length;
+  $('#todos-count').replaceChildren(n ? el('span', { title: 'Open TODOs' }, String(n)) : '');
+  if (page === 'todos') drawTodos();
+}
+
+/** Live sessions started from the TODO (newest first). */
+function todoSessions(t) {
+  return state.sessions.filter((s) => !s.hub && t.sessions.some((x) => x.id === s.id)).reverse();
+}
+
+/** Save a change to TODO `t`; the page follows from the hub's state. */
+async function saveTodo(t, change) {
+  try { await api('POST', `/api/todos/${t.id}`, change); }
+  catch (err) { toast(err.message, true); }
+}
+
+async function deleteTodo(t) {
+  const ok = await ask({ title: 'Delete this TODO?', text: t.text, ok: 'Delete', danger: true });
+  $('#todos-list').focus();
+  if (!ok) return;
+  try { await api('DELETE', `/api/todos/${t.id}`); }
+  catch (err) { toast(err.message, true); }
+}
+
+/** New Claude session about the TODO; with `resolve`, it starts working on it right away. */
+async function todoClaude(t, btn, resolve = false) {
+  const label = [...btn.childNodes];
+  btn.disabled = true;
+  btn.textContent = 'Starting…';
+  try {
+    const { id } = await api('POST', `/api/todos/${t.id}/session`, { resolve });
+    await waitFor(id);
+    select(id);
+  } catch (err) {
+    toast(err.message, true);
+    btn.disabled = false;
+    btn.replaceChildren(...label);
+  }
+}
+
+function todoRow(t) {
+  const live = todoSessions(t);
+  const last = t.sessions.at(-1);
+  const resolveBtn = el('button', { class: 'go new review', title: 'New Claude session that starts working on this TODO (Alt+R)' }, 'Resolve', el('span', { class: 'key' }, 'Alt+R'));
+  resolveBtn.onclick = () => todoClaude(t, resolveBtn, true);
+  const chatBtn = el('button', { class: 'go new claude', title: 'New Claude session that knows about this TODO and waits for your message (Alt+C)' }, 'Chat', el('span', { class: 'key' }, 'Alt+C'));
+  chatBtn.onclick = () => todoClaude(t, chatBtn);
+  return el('div', { class: `pr${t.done ? ' done' : ''}`, 'data-key': t.id },
+    el('button', { class: 'check', role: 'checkbox', 'aria-checked': String(!!t.done), 'aria-label': 'Done', title: t.done ? 'Open again (Space)' : 'Mark as done (Space)', onclick: () => saveTodo(t, { done: !t.done }) }, t.done ? '✓' : ''),
+    el('button', { class: 'ti', title: `${t.text}${t.notes ? `\n\n${t.notes}` : ''}\n\nClick to edit`, onclick: () => editTodo(t) }, t.text),
+    t.notes ? el('span', { class: 'tag', title: t.notes }, 'notes') : null,
+    t.cwd ? el('span', { class: 'by', title: t.cwd }, t.cwd.split(/[\\/]/).filter(Boolean).pop() || t.cwd) : null,
+    el('span', { class: 'meta', title: t.done ? 'done' : 'added' }, age(t.done || t.created)),
+    ...live.slice(0, 2).map((s) => el('button', { class: 'go jump', title: `Go to session ${s.name} (Alt+→)`, onclick: () => select(s.id) }, `↪ ${s.name}`, el('span', { class: 'key' }, 'Alt+→'))),
+    !live.length && last?.sid ? el('button', { class: 'go jump', title: `Resume the conversation "${last.name}" (Alt+→)`, onclick: () => resume({ cwd: last.cwd, name: last.name, claude_sid: last.sid }) }, 'Resume', el('span', { class: 'key' }, 'Alt+→')) : null,
+    ...(t.done ? [] : [resolveBtn, chatBtn]),
+    el('button', { class: 'icon del', title: 'Delete (Del)', 'aria-label': 'Delete', onclick: () => deleteTodo(t) }, '×'));
+}
+
+function drawTodos() {
+  const q = $('#todos-q').value.trim();
+  const all = state.todos || [];
+  const sig = JSON.stringify([q, all, all.map((t) => todoSessions(t).map((s) => [s.id, s.name]))]);
+  if (sig === todosDrawn) return;
+  todosDrawn = sig;
+  const match = matcher(q);
+  const items = all.filter((t) => match([t.text, t.notes, t.cwd].join(' ')));
+  const open = items.filter((t) => !t.done).sort((a, b) => b.created - a.created);
+  const done = items.filter((t) => t.done).sort((a, b) => b.done - a.done);
+  const list = $('#todos-list');
+  list.replaceChildren();
+  if (!items.length) { list.append(el('div', { class: 'msg' }, q ? 'No matches' : 'No TODOs yet. Write one above and press Enter.')); return; }
+  for (const [title, group] of [['Open', open], ['Done', done]]) {
+    if (!group.length) continue;
+    list.append(el('h3', {}, title, el('span', { class: 'cnt' }, ` ${group.length}`)), ...group.map(todoRow));
+  }
+  listSelect('todos');
+}
+
+$('#todos-q').oninput = () => drawTodos();
+$('#todos-form').onsubmit = async (e) => {
+  e.preventDefault();
+  const text = $('#todos-text').value.trim();
+  if (!text) return;
+  $('#todos-text').value = '';
+  try {
+    const t = await api('POST', '/api/todos', { text, cwd: $('#todos-cwd').value });
+    listSel.todos = t.id;
+  } catch (err) {
+    if (!$('#todos-text').value) $('#todos-text').value = text;
+    toast(err.message, true);
+  }
+};
+$('#todos-text').addEventListener('keydown', (e) => {
+  if (e.altKey || e.ctrlKey || e.isComposing || (e.key !== 'ArrowDown' && e.key !== 'ArrowUp')) return;
+  e.preventDefault();
+  $('#todos-list').focus();
+});
+
+let editing = null; // TODO in the edit dialog
+
+function editTodo(t) {
+  editing = t;
+  $('#todo-text').value = t.text;
+  $('#todo-notes').value = t.notes;
+  $('#todo-cwd').value = t.cwd;
+  $('#todo-err').textContent = '';
+  $('#todo-dlg').showModal();
+}
+$('#todo-form').onsubmit = async (e) => {
+  e.preventDefault();
+  try {
+    await api('POST', `/api/todos/${editing.id}`, { text: $('#todo-text').value, notes: $('#todo-notes').value, cwd: $('#todo-cwd').value });
+    $('#todo-dlg').close();
+  } catch (err) { $('#todo-err').textContent = err.message; }
+};
+$('#todo-notes').addEventListener('keydown', (e) => {
+  if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); $('#todo-form').requestSubmit(); }
+});
+$('#todo-dlg').addEventListener('close', () => { if (page === 'todos') $('#todos-list').focus(); });
+
+// ------------------------------------------------------------ PR / work item / TODO page keys
 
 const listSel = {}; // page → key (URL) of the selected row, kept across reloads
 
@@ -1770,21 +1945,26 @@ function listKey(e) {
   else if (e.key === 'Home') listSelect(page, 0);
   else if (e.key === 'End') listSelect(page, rows.length - 1);
   else if (e.key === '/') $(`#${page}-q`).focus();
+  else if (page === 'todos' && e.key === 'Enter') button('.ti');
+  else if (page === 'todos' && e.key === ' ') button('.check');
+  else if (page === 'todos' && e.key === 'Delete') button('.del');
   else if (e.key === 'Enter') window.open(row.dataset.key, '_blank', 'noopener');
   else if (e.code === 'ArrowRight') button('.go.jump');
   else if (e.code === 'KeyC' && !e.shiftKey) button('.go.claude');
-  else if (e.code === 'KeyR' && !e.shiftKey && page === 'prs') button('.go.review');
+  else if (e.code === 'KeyR' && !e.shiftKey && page !== 'issues') button('.go.review');
   else return false;
   return true;
 }
 document.addEventListener('keydown', (e) => {
-  if ((page !== 'prs' && page !== 'issues') || e.ctrlKey || e.metaKey || document.querySelector('dialog[open]')) return;
+  if (!['prs', 'issues', 'todos'].includes(page) || e.ctrlKey || e.metaKey || document.querySelector('dialog[open]')) return;
   // Row actions: C / R / → in the list, Alt+C / Alt+R / Alt+→ anywhere (also while typing a search).
   if (e.altKey ? !['KeyC', 'KeyR', 'ArrowRight'].includes(e.code) : e.target.closest?.('input, textarea, .term')) return;
+  // A TODO button reached with Tab keeps its own Enter and Space.
+  if (page === 'todos' && (e.key === 'Enter' || e.key === ' ') && e.target.closest?.('button')) return;
   if (listKey(e)) e.preventDefault();
 });
 
-for (const name of ['prs', 'issues']) {
+for (const name of ['prs', 'issues', 'todos']) {
   searchKeys(name, (e) => !e.ctrlKey && ['ArrowDown', 'ArrowUp', 'PageDown', 'PageUp', 'Enter'].includes(e.key) && listKey(e));
 }
 
@@ -2049,15 +2229,19 @@ function toast(text, isErr = false) {
   toastTimer = setTimeout(() => { n.hidden = true; }, isErr ? 6000 : 2500);
 }
 
+/** Paths as one bracketed paste, so Claude Code treats image paths like a dropped file. */
+function quotePaths(paths) { return paths.map((p) => (/\s/.test(p) ? `"${p}"` : p)).join(' ') + ' '; }
+
 async function uploadFiles(files) {
-  const t = terms.get(current);
+  const t = terms.get(current), sid = current;
+  const box = composerShown() && !document.activeElement?.closest('.term');
   if (!t) { toast('Open a session first', true); return; }
   const paths = [];
   for (const f of files) {
     const name = f.name && f.name !== 'image.png' ? f.name : `pasted.${(f.type.split('/')[1] || 'bin').replace('jpeg', 'jpg')}`;
     toast(`Uploading ${name}…`);
     try {
-      const r = await fetch(onHub(`/api/upload?name=${encodeURIComponent(name)}`, hubOf(current)), { method: 'POST', body: f });
+      const r = await fetch(onHub(`/api/upload?name=${encodeURIComponent(name)}`, hubOf(sid)), { method: 'POST', body: f });
       if (!r.ok) throw new Error(await r.text());
       paths.push((await r.json()).path);
     } catch (err) {
@@ -2065,8 +2249,14 @@ async function uploadFiles(files) {
       return;
     }
   }
-  // Bracketed paste, so Claude Code treats image paths like a dropped file.
-  t.term.paste(paths.map((p) => (/\s/.test(p) ? `"${p}"` : p)).join(' ') + ' ');
+  if (box) {
+    attachFiles(sid, paths.map((path, i) => ({
+      path, name: files[i].name || 'pasted', url: files[i].type.startsWith('image/') ? URL.createObjectURL(files[i]) : '',
+    })));
+    $('#toast').hidden = true;
+    return;
+  }
+  t.term.paste(quotePaths(paths));
   t.term.focus();
   toast(`Uploaded ${paths.length} file${paths.length > 1 ? 's' : ''}`);
 }
@@ -2101,6 +2291,480 @@ window.addEventListener('hashchange', () => {
   if (id === 'new') openDialog('claude');
   else if (id && id !== current) select(id);
 });
+
+// ------------------------------------------------------------ prompt box (Claude sessions, not on touch)
+
+// The unsent prompt per session: { text, files: [{ path, name, url }] }. Kept in localStorage
+// because the page reloads by itself when the hub is upgraded.
+const drafts = new Map(Object.entries(JSON.parse(localStorageGet('drafts') || '{}')));
+const sentPrompts = new Map(); // session id -> prompts sent from the box, oldest first
+let composerFor = null;        // session whose draft is in the box
+let recall = -1;               // index in sentPrompts while browsing with ↑/↓
+
+const currentSession = () => state.sessions.find((s) => s.id === current);
+function composerShown() { return !TOUCH && localStorageGet('composer') !== '0' && currentSession()?.kind === 'claude'; }
+
+/** Focus where the user types: the prompt box, or the terminal (shells, and questions Claude asks there). */
+function focusSession() {
+  if (composerShown() && currentSession().status !== 'waiting') $('#cx-text').focus();
+  else terms.get(current)?.term.focus();
+}
+
+function draftOf(id) {
+  if (!drafts.has(id)) drafts.set(id, { text: '', files: [] });
+  return drafts.get(id);
+}
+
+function saveDrafts() {
+  const keep = [...drafts].filter(([, d]) => d.text || d.files.length)
+    .map(([id, d]) => [id, { text: d.text, files: d.files.map((f) => ({ ...f, url: '' })) }]);
+  localStorageSet('drafts', JSON.stringify(Object.fromEntries(keep)));
+}
+
+function growComposer() {
+  const text = $('#cx-text');
+  text.style.height = 'auto';
+  text.style.height = text.scrollHeight + 'px';
+}
+
+function setComposerText(v) {
+  $('#cx-text').value = v;
+  draftOf(composerFor).text = v;
+  growComposer();
+  $('#cx-suggest').hidden = !suggestion || !!v;
+}
+
+/** Bring the box in line with the current session: visibility, draft and status. */
+function showComposer() {
+  const on = composerShown();
+  $('#composer').hidden = !on;
+  document.body.classList.toggle('composer', on);
+  $('#cx-show').hidden = on || TOUCH || currentSession()?.kind !== 'claude';
+  if (currentSession()?.status === 'working') peek = false;
+  layoutChat();
+  if (!on) return;
+  const s = currentSession();
+  if (composerFor !== s.id) {
+    composerFor = s.id;
+    recall = -1;
+    setComposerText(draftOf(s.id).text);
+    renderAttachments();
+    readMode();
+  }
+  $('#cx-stop').hidden = s.status !== 'working';
+  $('#cx-wait').hidden = s.status !== 'waiting';
+  $('#cx-wait-text').textContent = `Claude ${WAITING[s.reason] || WAITING.permission}: answer in the terminal above.`;
+  showSuggestion();
+}
+
+function renderAttachments() {
+  const d = draftOf(composerFor);
+  $('#cx-files').hidden = !d.files.length;
+  $('#cx-files').replaceChildren(...d.files.map((f) => el('span', { class: 'cx-file', title: f.path },
+    f.url ? el('img', { src: f.url, alt: '' }) : null,
+    el('span', { class: 'cx-name' }, f.name),
+    el('button', { type: 'button', class: 'icon', title: 'Remove', 'aria-label': `Remove ${f.name}`, onclick: () => {
+      d.files.splice(d.files.indexOf(f), 1);
+      if (f.url) URL.revokeObjectURL(f.url);
+      saveDrafts();
+      renderAttachments();
+      $('#cx-text').focus();
+    } }, '×'))));
+}
+
+function attachFiles(id, files) {
+  draftOf(id).files.push(...files);
+  saveDrafts();
+  if (id === composerFor) { renderAttachments(); $('#cx-text').focus(); }
+}
+
+// Claude Code prints its permission mode under its prompt; there is no hook for it.
+function readMode() {
+  const b = terms.get(current)?.term.buffer.active;
+  let mode = '';
+  // The last lines with text: the screen below them is empty while the conversation is short.
+  for (let y = (b?.length || 0) - 1, seen = 0; y >= 0 && seen < 12 && !mode; y--) {
+    const line = b.getLine(y)?.translateToString(true) || '';
+    if (line.trim()) seen++;
+    mode = /(?:⏵⏵|⏸)\s*(.+?) on\b/.exec(line)?.[1] || '';
+  }
+  $('#cx-mode-name').textContent = mode ? mode[0].toUpperCase() + mode.slice(1) : 'Mode';
+}
+
+let suggestion = ''; // what Claude Code proposes as the next prompt, shown grey in the box
+
+/** Row of Claude Code's own prompt in terminal buffer `b`, or -1 (starting up, or a dialog is open). */
+function promptRow(b) {
+  let y = b.length - 1;
+  // Its prompt has a no-break space after the ❯; earlier messages and dialog choices do not.
+  while (y >= 0 && !b.getLine(y)?.translateToString(true).startsWith('❯\u00a0')) y--;
+  return y;
+}
+
+/** Claude Code's suggested next prompt: the dim text after the ❯ of its own (covered) prompt. */
+function readSuggestion() {
+  const b = terms.get(current)?.term.buffer.active;
+  if (!b || currentSession()?.status !== 'idle') return '';
+  let y = promptRow(b);
+  const rows = [];
+  for (let first = y; y >= 0 && y < b.length; y++) {
+    const line = b.getLine(y), text = line.translateToString(true).slice(2).trim();
+    if (!text || (y > first && line.translateToString(true).startsWith('─'))) break;
+    for (let x = 2; x < line.length; x++) {
+      const cell = line.getCell(x);
+      if (cell.getChars().trim() && !cell.isDim()) return ''; // typed text
+    }
+    rows.push(text);
+  }
+  const text = rows.join(' ');
+  return /^Try "/.test(text) ? '' : text; // the example in a new session
+}
+
+function showSuggestion() {
+  suggestion = readSuggestion();
+  $('#cx-text').placeholder = suggestion
+    || (currentSession()?.status === 'working' ? 'Claude is working. Send a message to queue it' : 'Message Claude   ( / for commands )');
+  $('#cx-suggest').hidden = !suggestion || !!$('#cx-text').value;
+}
+
+/** Put the suggestion in the box, to edit or send. */
+function takeSuggestion() {
+  if (!suggestion || $('#cx-text').value) return false;
+  setComposerText(suggestion);
+  saveDrafts();
+  $('#cx-text').focus();
+  return true;
+}
+
+let modeTimer = null;
+function readModeSoon() { modeTimer ??= setTimeout(() => { modeTimer = null; readMode(); showSuggestion(); layoutChat(); }, 300); }
+
+/** Send keys to the session as if typed in its terminal; false when it is not connected. */
+function typeKeys(t, s) {
+  if (t?.ws?.readyState !== 1) { toast('Not connected to the session', true); return false; }
+  t.typedAt = Date.now();
+  sendInput(t, enc.encode(s));
+  return true;
+}
+
+async function sendComposer(force) {
+  const s = currentSession(), t = terms.get(current), d = draftOf(composerFor);
+  if (!s || !t || (!d.text.trim() && !d.files.length)) return;
+  // Enter would pick an answer in the open question or permission dialog.
+  if (s.status === 'waiting' && !force) { toast('Claude is waiting for an answer in the terminal. Ctrl+Enter sends anyway.', true); return; }
+  if (t.ws?.readyState !== 1) { toast('Not connected to the session: nothing was sent', true); return; }
+  const text = d.text, paths = d.files.map((f) => f.path);
+  for (const f of d.files) if (f.url) URL.revokeObjectURL(f.url);
+  drafts.delete(s.id);
+  saveDrafts();
+  if (text.trim()) sentPrompts.set(s.id, [...(sentPrompts.get(s.id) || []), text].slice(-50));
+  recall = -1;
+  setComposerText('');
+  renderAttachments();
+  peek = false;
+  addPending(s.id, [quotePaths(paths).trim(), text].filter(Boolean).join(' '));
+  layoutChat();
+  // Paths are a paste of their own, and each paste gets a moment to land before the next key.
+  const pause = (ms) => new Promise((r) => setTimeout(r, ms));
+  if (paths.length) { t.term.paste(quotePaths(paths)); await pause(250); }
+  if (text) { t.term.paste(text); await pause(60); }
+  typeKeys(t, '\r');
+}
+
+/** Alt+K: move between box and terminal (showing the box if hidden); with Shift: hide or show it. */
+function toggleComposer(hide) {
+  if (TOUCH || currentSession()?.kind !== 'claude') { toast('Open a Claude session first'); return; }
+  const shown = composerShown();
+  if (hide || !shown) {
+    localStorageSet('composer', shown ? '0' : '1');
+    showComposer();
+  }
+  if (composerShown() && document.activeElement !== $('#cx-text')) $('#cx-text').focus();
+  else openTerminal();
+}
+
+{
+  const form = $('#composer'), text = $('#cx-text');
+  new ResizeObserver(() => document.body.style.setProperty('--cx-h', form.offsetHeight + 'px')).observe(form);
+  text.addEventListener('input', () => { recall = -1; cameFromTerminal = false; draftOf(composerFor).text = text.value; growComposer(); saveDrafts(); $('#cx-suggest').hidden = !suggestion || !!text.value; });
+  $('#cx-suggest').onclick = takeSuggestion;
+  form.addEventListener('submit', (e) => { e.preventDefault(); sendComposer(false); text.focus(); });
+  // Clicking anywhere in the box puts the cursor in the text.
+  $('#cx-box').addEventListener('click', (e) => { if (!e.target.closest('button, textarea')) text.focus(); });
+  $('#cx-stop').onclick = () => { typeKeys(terms.get(current), '\x1b'); text.focus(); };
+  $('#cx-mode').onclick = () => { typeKeys(terms.get(current), '\x1b[Z'); text.focus(); };
+  $('#cx-answer').onclick = openTerminal;
+  text.addEventListener('focus', () => { if (peek) { peek = false; layoutChat(); } });
+  $('#cx-hide').onclick = () => toggleComposer(true);
+  $('#cx-show').onclick = () => toggleComposer(false);
+  $('#cx-attach').onclick = () => $('#cx-pick').click();
+  $('#cx-pick').onchange = async (e) => { const files = [...e.target.files]; e.target.value = ''; text.focus(); if (files.length) await uploadFiles(files); };
+  text.addEventListener('keydown', (e) => {
+    if (e.isComposing || e.altKey || e.metaKey) return;
+    const t = terms.get(current);
+    if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendComposer(e.ctrlKey); return; }
+    if (e.key === 'Tab' && e.shiftKey) { e.preventDefault(); typeKeys(t, '\x1b[Z'); return; }
+    if ((e.key === 'Tab' || e.key === 'ArrowRight') && !e.shiftKey && !e.ctrlKey && takeSuggestion()) { e.preventDefault(); return; }
+    if (e.key === 'Escape' && currentSession()?.status === 'working') { e.preventDefault(); typeKeys(t, '\x1b'); return; }
+    if (!text.value && (e.key === '/' || e.key === '!') && currentSession()?.status !== 'waiting') {
+      e.preventDefault();
+      if (typeKeys(t, e.key)) openTerminal();
+      return;
+    }
+    const c = chatOf(currentSession());
+    if (c && (e.key === 'PageUp' || e.key === 'PageDown')) {
+      e.preventDefault();
+      c.el.scrollBy({ top: (e.key === 'PageUp' ? -0.85 : 0.85) * c.el.clientHeight });
+      return;
+    }
+    const list = sentPrompts.get(composerFor) || [];
+    if ((e.key === 'ArrowUp' || e.key === 'ArrowDown') && list.length && (!text.value || recall >= 0)) {
+      const i = recall < 0 ? list.length : recall;
+      const next = i + (e.key === 'ArrowUp' ? -1 : 1);
+      if (next < 0 || (recall < 0 && e.key === 'ArrowDown')) return;
+      e.preventDefault();
+      recall = next < list.length ? next : -1;
+      setComposerText(recall < 0 ? '' : list[recall]);
+      saveDrafts();
+    }
+  });
+}
+
+// ------------------------------------------------------------ chat view (over a Claude session's terminal)
+
+// The conversation as text, read from Claude Code's transcript (server: chat.rs). The terminal
+// keeps running underneath, and shows below the chat for what only it can do: answering
+// questions and permissions, and Claude's / menus.
+const chats = new Map(); // session id -> { sid, next, el, body, tools, group, pending, items, isNew, ready }
+let peek = false;        // the user asked for the terminal
+let cameFromTerminal = false; // focus was moved to the box when the terminal was covered again
+let chatTimer = null;
+
+/** The session's chat, when it is to be shown: needs the prompt box, since the terminal is covered. */
+function chatOf(s) {
+  if (!s || !composerShown() || localStorageGet('chat') === '0') return null;
+  const c = chats.get(s.id);
+  if (!c || c.sid !== s.claude_sid) return null;
+  // No messages yet: once Claude shows its prompt, so start-up questions stay visible.
+  const b = terms.get(s.id)?.term.buffer.active;
+  if (c.isNew && !c.ready && b && promptRow(b) >= 0) c.ready = true;
+  return c.items || c.ready ? c : null;
+}
+
+/** Show chat, terminal or both, for the current session's state. */
+function layoutChat() {
+  const s = currentSession(), c = chatOf(s), b = document.body.classList;
+  for (const [id, x] of chats) {
+    if (!state.sessions.some((y) => y.id === id)) { x.el.remove(); chats.delete(id); } else x.el.hidden = x !== c;
+  }
+  const split = !!c && (peek || s.status === 'waiting');
+  const was = [b.contains('chat'), b.contains('chat-split')];
+  b.toggle('chat', !!c);
+  b.toggle('chat-split', split);
+  $('#cx-view').hidden = !composerShown() || !(chats.get(current)?.items || chats.get(current)?.ready);
+  $('#cx-view').textContent = c ? 'Terminal view' : 'Chat view';
+  if (c) {
+    c.busy.hidden = s.status !== 'working';
+    c.empty.hidden = c.items > 0 || c.pending.length > 0;
+    for (const p of c.pending) {
+      const lost = s.status === 'idle' && Date.now() - p.at > 8000;
+      p.label.textContent = lost ? 'Not received yet: look in the terminal' : s.status === 'working' ? 'Queued' : 'Sending…';
+    }
+  }
+  if (was[0] === !!c && was[1] === split) return;
+  const t = terms.get(current);
+  if (t) { safeFit(t); t.term.scrollToBottom(); }
+  if (c) toBottom(c);
+  const inTerm = t?.el.contains(document.activeElement);
+  if (c && !split && inTerm) { $('#cx-text').focus(); cameFromTerminal = true; }
+  // The next question of a series: go on answering in the terminal.
+  else if (split && s.status === 'waiting' && cameFromTerminal && document.activeElement === $('#cx-text')) t?.term.focus();
+}
+
+/** Put the user in the terminal, showing it if the chat covers it. */
+function openTerminal() {
+  peek = true;
+  layoutChat();
+  terms.get(current)?.term.focus();
+}
+
+const atBottom = (c) => c.el.scrollHeight - c.el.scrollTop - c.el.clientHeight < 60;
+function toBottom(c) { c.el.scrollTop = c.el.scrollHeight; }
+
+function makeChat(s) {
+  chats.get(s.id)?.el.remove();
+  const body = el('div', { class: 'cv-body' });
+  const empty = el('div', { class: 'cv-empty' }, el('b', {}, 'New conversation'), el('div', { class: 'cv-dim' }, s.cwd));
+  const busy = el('div', { class: 'cv-busy' }, el('i'), 'Working…');
+  const node = el('div', { class: 'cv', tabindex: '-1' }, el('div', { class: 'cv-col' }, empty, body, busy));
+  node.hidden = true;
+  $('#chat').append(node);
+  const c = { sid: s.claude_sid, next: 0, el: node, body, busy, empty, isNew: false, ready: false, tools: new Map(), group: null, pending: [], items: 0 };
+  chats.set(s.id, c);
+  return c;
+}
+
+async function pollChat() {
+  clearTimeout(chatTimer);
+  const s = currentSession();
+  if (s?.claude_sid && !document.hidden && composerShown() && localStorageGet('chat') !== '0') {
+    let c = chats.get(s.id);
+    if (!c || c.sid !== s.claude_sid) c = makeChat(s);
+    try { await loadChat(s, c); } catch { /* an older hub, or not reachable: the terminal shows */ }
+    layoutChat();
+  }
+  clearTimeout(chatTimer);
+  chatTimer = setTimeout(pollChat, 1000);
+}
+
+async function loadChat(s, c, all) {
+  if (c.loading) return;
+  c.loading = true;
+  try {
+    const r = await fetch(onHub(`/api/chat?sid=${encodeURIComponent(c.sid)}&from=${all ? 0 : c.next}&all=${!!all}`, hubOf(s.id)));
+    // The transcript is made with the first message. (An older hub answers 404 without this text.)
+    if (r.status === 404) c.isNew = await r.text() === 'no transcript';
+    if (!r.ok) return;
+    const chunk = await r.json();
+    const stick = atBottom(c) || !c.items;
+    const fromEnd = c.el.scrollHeight - c.el.scrollTop;
+    if (chunk.reset || all) { c.body.replaceChildren(); c.tools.clear(); c.group = null; c.items = 0; }
+    c.next = chunk.next;
+    if (chunk.skipped) {
+      c.body.append(el('button', { class: 'cv-older', onclick: () => loadChat(s, c, true) }, `Show ${chunk.skipped} earlier items`));
+    }
+    for (const i of chunk.items) addItem(c, i);
+    c.items += chunk.items.length;
+    if (all) c.el.scrollTop = c.el.scrollHeight - fromEnd;
+    else if (stick && chunk.items.length) { layoutChat(); toBottom(c); }
+  } finally { c.loading = false; }
+}
+
+/** Append to the conversation, above messages that are still on their way. */
+function put(c, node) {
+  c.body.insertBefore(node, c.pending[0]?.node || null);
+  return node;
+}
+
+function addItem(c, i) {
+  if (i.k === 'result') { addResult(c, i); return; }
+  if (i.k === 'tool') { addTool(c, i); return; }
+  c.group = null;
+  if (i.k === 'user') {
+    const n = c.pending.findIndex((p) => p.text.trim() === i.text.trim());
+    for (const p of c.pending.splice(0, n < 0 ? Math.min(1, c.pending.length) : n + 1)) p.node.remove();
+    put(c, el('div', { class: 'cv-user' }, i.text, i.images ? el('div', { class: 'cv-dim' }, `${i.images} image${i.images > 1 ? 's' : ''}`) : null));
+  } else if (i.k === 'text') {
+    const node = put(c, el('div', { class: `cv-text${i.error ? ' err' : ''}` }));
+    node.innerHTML = i.text; // made safe by the server (chat.rs, markdown)
+    dressText(node);
+  } else put(c, el('div', { class: 'cv-note' }, i.text));
+}
+
+/** Code gets a copy button, and file names open the preview. */
+function dressText(node) {
+  for (const pre of node.querySelectorAll('pre')) {
+    const code = pre.textContent;
+    const wrap = el('div', { class: 'cv-code' });
+    pre.replaceWith(wrap);
+    wrap.append(pre, el('button', { class: 'icon', title: 'Copy', onclick: async () => {
+      try { await navigator.clipboard.writeText(code); toast('Copied'); } catch (e) { toast(`Copy failed: ${e.message}`, true); }
+    } }, 'Copy'));
+  }
+  for (const t of node.querySelectorAll('table')) { const w = el('div', { class: 'cv-table' }); t.replaceWith(w); w.append(t); }
+  for (const code of node.querySelectorAll('code')) {
+    if (code.closest('pre, a')) continue;
+    const path = code.textContent.replace(/:\d+(:\d+)?$/, '');
+    if ([...path.matchAll(FILE_RE)].some((m) => m[0] === path)) code.dataset.path = path;
+  }
+  for (const a of node.querySelectorAll('a')) {
+    const href = a.getAttribute('href') || '';
+    if (href.startsWith('hubfile:')) {
+      let path = href.slice(8);
+      try { path = decodeURIComponent(path); } catch { }
+      a.removeAttribute('href');
+      if (!path.startsWith('#')) a.dataset.path = path.replace(/#.*$/, '').replace(/:\d+(:\d+)?$/, '');
+    } else { a.target = '_blank'; a.rel = 'noopener noreferrer'; }
+  }
+}
+
+const TOOL_WORDS = {
+  Bash: ['Ran', 'command'], PowerShell: ['Ran', 'command'], Edit: ['Edited', 'file'], Write: ['Wrote', 'file'],
+  Read: ['Read', 'file'], Grep: ['Searched', 'time'], Glob: ['Searched', 'time'], WebSearch: ['Searched the web', 'time'],
+  Agent: ['Started', 'agent'], Task: ['Started', 'agent'],
+};
+
+/** "Ran 3 commands, edited 1 file": what a run of tool calls did. */
+function toolSummary({ names, failed }) {
+  const n = new Map();
+  for (const name of names) {
+    const w = (TOOL_WORDS[name] || ['Used', 'tool']).join('|');
+    n.set(w, (n.get(w) || 0) + 1);
+  }
+  const text = [...n].map(([w, k]) => { const [verb, noun] = w.split('|'); return `${verb} ${k} ${noun}${k > 1 ? 's' : ''}`; }).join(', ').toLowerCase();
+  return text[0].toUpperCase() + text.slice(1) + (failed ? ` (${failed} failed)` : '');
+}
+
+function addTool(c, i) {
+  if (!c.group) {
+    const sum = el('span', {}), last = el('span', { class: 'cv-dim' });
+    const node = put(c, el('details', { class: 'cv-tools' }, el('summary', {}, sum, last)));
+    c.group = { node, sum, last, names: [], failed: 0 };
+  }
+  const g = c.group;
+  g.names.push(i.name);
+  g.sum.textContent = toolSummary(g);
+  const name = i.name.replace(/^mcp__(?:claude_ai_)?(.+?)__/, '$1: ');
+  const title = /^(Edit|Write|Read)$/.test(i.name) ? i.title.split(/[\\/]/).pop() : i.title;
+  g.last.textContent = title;
+  const lines = (text, cls) => text ? text.replace(/\n$/, '').split('\n').map((l) => el('div', { class: cls }, l || ' ')) : [];
+  const node = el('details', { class: 'cv-tool' },
+    el('summary', { title: i.title }, el('b', {}, name), ' ', el('span', { class: 'cv-dim' }, title)),
+    i.input ? el('pre', {}, i.input) : null,
+    i.old || i.new ? el('pre', { class: 'cv-diff' }, ...lines(i.old, 'd'), ...lines(i.new, 'a')) : null);
+  g.node.append(node);
+  c.tools.set(i.id, { node, group: g });
+}
+
+function addResult(c, i) {
+  const t = c.tools.get(i.id);
+  if (!t) return;
+  if (i.text) t.node.append(el('pre', { class: i.error ? 'cv-out err' : 'cv-out' }, i.text));
+  if (i.error) {
+    t.node.classList.add('failed');
+    t.group.failed++;
+    t.group.sum.textContent = toolSummary(t.group);
+  }
+}
+
+/** Show a message as sent before Claude Code has it in the transcript. */
+function addPending(id, text) {
+  const c = chatOf(state.sessions.find((s) => s.id === id));
+  if (!c) return;
+  const label = el('div', { class: 'cv-dim' }, 'Sending…');
+  const node = el('div', { class: 'cv-user pending' }, text, label);
+  c.body.append(node);
+  c.pending.push({ text, node, label, at: Date.now() });
+  toBottom(c);
+}
+
+$('#chat').addEventListener('click', (e) => {
+  const path = e.target.closest('[data-path]')?.dataset.path;
+  if (path) { e.preventDefault(); preview(slashes(path, hubOf(current)), sessionCwd(current)); }
+});
+$('#cx-view').onclick = () => toggleChat();
+
+/** Alt+L: chat or terminal only. */
+function toggleChat() {
+  if (!composerShown()) { toast('The chat view needs the prompt box (Alt+K)'); return; }
+  localStorageSet('chat', localStorageGet('chat') === '0' ? '1' : '0');
+  peek = false;
+  layoutChat();
+  pollChat();
+  focusSession();
+}
+document.addEventListener('visibilitychange', () => { if (!document.hidden) pollChat(); });
+pollChat();
 
 // ------------------------------------------------------------ compose bar (touch devices)
 
