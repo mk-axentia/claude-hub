@@ -36,7 +36,7 @@ closing the browser does not affect the sessions; reopen the page and they are t
   continued or older conversation to resume.
 - Keys (F1 or the sidebar button shows them all): Alt+1‥9 switch, Alt+↑/↓ previous/next,
   Alt+Enter new Claude right away (current folder), Alt+N new Claude (dialog), Alt+Backspace close session,
-  Alt+T new shell, Alt+F files, Alt+J next session waiting for you,
+  Alt+T new shell, Alt+F files, Alt+D TODOs, Alt+J next session waiting for you,
   Alt+A toggle Auto-next, Ctrl+` session shell, Shift+Enter newline in Claude, Ctrl+V paste,
   Ctrl+C copies when text is selected, Ctrl+= / Ctrl+- font size. Double-click a name
   to rename it. Mouse wheel scrolls back (tmux); drag selects and copies to the
@@ -116,6 +116,13 @@ closing the browser does not affect the sessions; reopen the page and they are t
   same organisations as the PR page), grouped by state, with type, iteration and last change.
   States such as Closed, Done, Resolved and Rejected are left out. **Claude** starts a session
   with the work item in its system prompt and its link under the session in the sidebar (📋).
+- TODOs (sidebar, Alt+D): your own list. Type one and press Enter; the folder next to it is where
+  its Claude sessions start (default: the current session's). Click a TODO to edit it or add notes,
+  tick it off with the box (Space). **Resolve** starts a Claude session that gets going on it with
+  the text and notes as its first message; **Chat** starts one that has the TODO in its system
+  prompt and waits for you. **↪ name** jumps to a live session started from it, **Resume** reopens
+  the last one when it has ended. Kept in `~/.local/state/claude-hub/todos.json` on the front hub
+  (`src/todos.rs`); do not put passwords or other secrets in it.
 - **Ports** (Alt+O, sidebar bottom): the host's TCP listeners on loopback/all
   interfaces (`ss -ltnp`), those started from a hub session first (by process tree,
   or the inherited `HUB_ID` for detached background servers) with **↪ name** to the
@@ -222,7 +229,7 @@ One hub (the *front*, e.g. kallerx) can also show the sessions of other hubs (*p
 laptop's Windows hub, a hub in WSL). Peer sessions are listed with a machine tag (e.g.
 `laptop`), and status, notifications, Auto-next, Alt+J, previews, Files, uploads, copy popups and
 VS Code buttons work on them as on local ones. The new-session dialog gets a **Machine** choice
-(default: the current session's). PRs, work items and Ports stay the front's own.
+(default: the current session's). PRs, work items, TODOs and Ports stay the front's own.
 
 - The front follows each peer's event stream and merges its state, with session ids
   `<peer>:<id>`. Requests for such a session, or with `?hub=<peer>`, are forwarded to the peer

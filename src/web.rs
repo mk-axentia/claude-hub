@@ -1,7 +1,7 @@
 //! HTTP + WebSocket server. Binds to localhost only; reach it through an SSH tunnel
 //! (Linux) or open it directly on the same machine (Windows).
 
-use crate::{chat, edit, forwards, history, issues, paths, peers, ports, prs, tmux, usage, view};
+use crate::{chat, edit, forwards, history, issues, paths, peers, ports, prs, tmux, todos, usage, view};
 use axum::{
     Json, Router,
     extract::{
@@ -47,6 +47,7 @@ struct App {
     peers: peers::Peers,
     /// Token totals from the transcripts, refreshed in the background.
     tokens: Arc<std::sync::Mutex<serde_json::Value>>,
+    todos: todos::Todos,
 }
 
 #[derive(Serialize, Deserialize, Default, Clone, PartialEq)]
@@ -112,6 +113,7 @@ pub async fn serve() -> anyhow::Result<()> {
         kick,
         opens,
         tokens: Default::default(),
+        todos: todos::Todos::load(paths::todos_file())?,
     };
     tokio::spawn(count_tokens(app.tokens.clone()));
     tokio::spawn(poll(app.clone(), tx));
@@ -147,6 +149,9 @@ pub async fn serve() -> anyhow::Result<()> {
         .route("/api/prs/session", post(pr_session))
         .route("/api/issues", get(work_items))
         .route("/api/issues/session", post(issue_session))
+        .route("/api/todos", post(add_todo))
+        .route("/api/todos/{id}", post(update_todo).delete(remove_todo))
+        .route("/api/todos/{id}/session", post(todo_session))
         .route("/api/ports", get(list_ports))
         .route("/api/ports/signin", get(port_signin))
         .route("/api/forwards", post(add_forward))
@@ -390,6 +395,8 @@ async fn poll(app: App, tx: watch::Sender<Arc<String>>) {
         })
         .await
         .unwrap_or_default();
+        let ids: Vec<(&str, &str)> = live.iter().map(|s| (s.id.as_str(), s.claude_sid.as_str())).collect();
+        let todos = app.todos.track(&ids);
         let json = {
             let mut p = app.persisted.lock().unwrap();
             let before = p.clone();
@@ -435,6 +442,7 @@ async fn poll(app: App, tx: watch::Sender<Arc<String>>) {
                 "build": build_id(), "host": host, "home": home, "platform": platform, "access": access, "default_cwd": default_cwd,
                 "sessions": live, "ended": p.ended, "shown": p.shown, "copies": p.copies,
                 "usage": { "limits": usage::limits(), "tokens": app.tokens.lock().unwrap().clone() },
+                "todos": todos,
             });
             app.peers.merge(&mut state);
             state.to_string()
@@ -1088,6 +1096,74 @@ async fn issue_session(State(app): State<App>, Json(issue): Json<issues::Issue>)
         let id = tmux::new_session(launch, &issues::session_name(&issue), &cwd.to_string_lossy())?;
         crate::hook::attach(&id, vec![issue.url.clone()], &issue.title)?;
         anyhow::Ok(id)
+    })
+    .await;
+    app.kick.notify_one();
+    match res {
+        Ok(Ok(id)) => Json(serde_json::json!({ "id": id })).into_response(),
+        Ok(Err(e)) => err(e),
+        Err(e) => err(e.into()),
+    }
+}
+
+// ---------------------------------------------------------------- TODOs (the list is part of the state)
+
+async fn add_todo(State(app): State<App>, Json(req): Json<todos::Change>) -> Response {
+    let res = app.todos.add(req);
+    app.kick.notify_one();
+    match res {
+        Ok(todo) => Json(todo).into_response(),
+        Err(e) => err(e),
+    }
+}
+
+async fn update_todo(State(app): State<App>, Path(id): Path<String>, Json(req): Json<todos::Change>) -> Response {
+    let res = app.todos.update(&id, req);
+    app.kick.notify_one();
+    match res {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(e) => err(e),
+    }
+}
+
+async fn remove_todo(State(app): State<App>, Path(id): Path<String>) -> Response {
+    let res = app.todos.remove(&id);
+    app.kick.notify_one();
+    match res {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(e) => err(e),
+    }
+}
+
+#[derive(Deserialize)]
+struct TodoSessionReq {
+    /// Start working on the TODO right away, rather than waiting for the user's first message.
+    #[serde(default)]
+    resolve: bool,
+}
+
+/// Start a Claude session about one TODO, in its folder.
+async fn todo_session(State(app): State<App>, Path(id): Path<String>, Json(req): Json<TodoSessionReq>) -> Response {
+    let list = app.todos.clone();
+    let res = tokio::task::spawn_blocking(move || {
+        let todo = list.get(&id)?;
+        let cwd = if todo.cwd.is_empty() {
+            let hub = paths::home().join("hub");
+            let dir = if hub.is_dir() { hub } else { paths::roots().remove(0) };
+            dir.to_string_lossy().into_owned()
+        } else {
+            todo.cwd.clone()
+        };
+        let (prompt, initial) = if req.resolve {
+            (String::new(), todos::resolve_message(&todo))
+        } else {
+            (todos::session_prompt(&todo), String::new())
+        };
+        let launch = tmux::Launch::Claude { resume: None, cont: false, prompt, initial, foundry: false };
+        let name = todos::session_name(&todo);
+        let session = tmux::new_session(launch, &name, &cwd)?;
+        list.started(&id, todos::Started { id: session.clone(), sid: String::new(), name, cwd })?;
+        anyhow::Ok(session)
     })
     .await;
     app.kick.notify_one();

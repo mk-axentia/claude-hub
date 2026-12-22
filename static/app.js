@@ -303,6 +303,7 @@ function render() {
   $('#issues-nav').classList.toggle('active', page === 'issues');
   $('#files-nav').classList.toggle('active', page === 'files');
   $('#ports-nav').classList.toggle('active', page === 'ports');
+  renderTodos();
 }
 
 setInterval(render, 30000);
@@ -546,7 +547,8 @@ const SHORTCUTS = [
     ['Alt+F', 'Toggle the Files page'],
     ['Alt+P', 'Toggle your open pull requests'],
     ['Alt+I', 'Toggle your Azure DevOps work items'],
-    ['Alt+C / Alt+R / Alt+→', 'PR / work item page: Claude, Review, linked session for the selected row'],
+    ['Alt+D', 'Toggle your TODOs'],
+    ['Alt+C / Alt+R / Alt+→', 'PR / work item / TODO page: Claude, Review (TODO: Resolve), linked session for the selected row'],
     ['Alt+O', 'Toggle the Ports page'],
     ['Alt+V', 'Paste big text as a file: the session gets only its path'],
     ['Alt+C', 'New file in the editor (a draft until Ctrl+S saves it somewhere)'],
@@ -557,6 +559,7 @@ const SHORTCUTS = [
     ['Esc', 'Close preview (when focused) or page'],
     ['↑ ↓ Enter Backspace', 'Files page: move (previews on the right), open folder or edit file, parent folder (also ← →, Home/End, PgUp/PgDn)'],
     ['↑ ↓ Enter C R →', 'PR / work item pages: move, open in browser, new Claude session, Review (PRs), go to its session (also Home/End, PgUp/PgDn)'],
+    ['↑ ↓ Enter Space C R → Del', 'TODO page: move, edit, mark done, chat, resolve, go to its session, delete'],
     ['F1 / Alt+?', 'This list'],
   ]],
   ['Prompt box (Claude sessions)', [
@@ -762,9 +765,10 @@ function globalShortcut(e) {
   if (e.code === 'KeyF') { toggleFiles(); return true; }
   if (e.code === 'KeyP') { togglePrs(); return true; }
   if (e.code === 'KeyI') { toggleIssues(); return true; }
+  if (e.code === 'KeyD') { toggleTodos(); return true; }
   if (e.code === 'KeyO') { togglePorts(); return true; }
   if (e.code === 'KeyV') { pasteAsFile(); return true; }
-  if (e.code === 'KeyC' && page !== 'prs' && page !== 'issues') { newFile(); return true; }
+  if (e.code === 'KeyC' && !['prs', 'issues', 'todos'].includes(page)) { newFile(); return true; }
   if (e.code === 'KeyL') { toggleChat(); return true; }
   if (e.code === 'KeyK') { toggleComposer(e.shiftKey); return true; }
   if (e.code === 'KeyY') { switchFoundry(); return true; }
@@ -1502,7 +1506,7 @@ $('#pv-code').onclick = () => { const { list, index } = pvh(); const h = list[in
 
 const prs = { data: null, at: 0, loading: null };
 const PR_STALE_MS = 2 * 60 * 1000;
-let page = null; // 'prs' / 'issues' / 'files' / 'ports' while a full-screen page covers the terminal
+let page = null; // 'prs' / 'issues' / 'todos' / 'files' / 'ports' while a full-screen page covers the terminal
 
 function togglePrs() {
   if (page === 'prs') closePage(); else showPrs();
@@ -1519,13 +1523,14 @@ function showPrs(refresh) {
   if (refresh || !prs.data || Date.now() - prs.at > PR_STALE_MS) loadPrs();
 }
 
-/** Cover the terminal with full-screen page `name` ('prs', 'issues', 'files' or 'ports'). */
+/** Cover the terminal with full-screen page `name` ('prs', 'issues', 'todos', 'files' or 'ports'). */
 function openPage(name) {
   if (page === name) return;
   page = name;
   document.body.classList.add('page');
   $('#prs').hidden = name !== 'prs';
   $('#issues').hidden = name !== 'issues';
+  $('#todos').hidden = name !== 'todos';
   $('#files').hidden = name !== 'files';
   $('#ports').hidden = name !== 'ports';
   if (window.matchMedia('(max-width: 760px)').matches) document.body.classList.add('side-hidden');
@@ -1538,6 +1543,7 @@ function closePage() {
   document.body.classList.remove('page');
   $('#prs').hidden = true;
   $('#issues').hidden = true;
+  $('#todos').hidden = true;
   $('#files').hidden = true;
   $('#ports').hidden = true;
   fitCurrent();
@@ -1764,7 +1770,154 @@ function drawIssues() {
 
 $('#issues-q').oninput = () => { if (issues.data) drawIssues(); };
 
-// ------------------------------------------------------------ PR / work item page keys
+// ------------------------------------------------------------ TODOs
+
+// The list itself is part of the hub's state (state.todos), so every window follows changes.
+let todosDrawn = ''; // what the page shows now: other state changes leave its rows alone
+
+function toggleTodos() {
+  if (page === 'todos') closePage(); else showTodos();
+}
+$('#todos-nav').onclick = () => showTodos();
+$('#todos-close').onclick = () => closePage();
+
+/** Full-screen page of the user's TODOs. */
+function showTodos() {
+  if (page === 'todos') return;
+  const cwd = defaultCwd('');
+  $('#todos-cwd').value = cwd === (state.default_cwd || '~/hub') ? '' : cwd;
+  $('#todos-q').value = '';
+  todosDrawn = '';
+  openPage('todos');
+  if (!document.body.classList.contains('touch')) $('#todos-text').focus();
+  api('GET', '/api/dirs').then((dirs) => $('#todo-dirs').replaceChildren(...dirs.map((d) => el('option', { value: d })))).catch(() => {});
+}
+
+/** Count in the sidebar, and the page when it is open. */
+function renderTodos() {
+  $('#todos-nav').classList.toggle('active', page === 'todos');
+  const n = (state.todos || []).filter((t) => !t.done).length;
+  $('#todos-count').replaceChildren(n ? el('span', { title: 'Open TODOs' }, String(n)) : '');
+  if (page === 'todos') drawTodos();
+}
+
+/** Live sessions started from the TODO (newest first). */
+function todoSessions(t) {
+  return state.sessions.filter((s) => !s.hub && t.sessions.some((x) => x.id === s.id)).reverse();
+}
+
+/** Save a change to TODO `t`; the page follows from the hub's state. */
+async function saveTodo(t, change) {
+  try { await api('POST', `/api/todos/${t.id}`, change); }
+  catch (err) { toast(err.message, true); }
+}
+
+async function deleteTodo(t) {
+  const ok = await ask({ title: 'Delete this TODO?', text: t.text, ok: 'Delete', danger: true });
+  $('#todos-list').focus();
+  if (!ok) return;
+  try { await api('DELETE', `/api/todos/${t.id}`); }
+  catch (err) { toast(err.message, true); }
+}
+
+/** New Claude session about the TODO; with `resolve`, it starts working on it right away. */
+async function todoClaude(t, btn, resolve = false) {
+  const label = [...btn.childNodes];
+  btn.disabled = true;
+  btn.textContent = 'Starting…';
+  try {
+    const { id } = await api('POST', `/api/todos/${t.id}/session`, { resolve });
+    await waitFor(id);
+    select(id);
+  } catch (err) {
+    toast(err.message, true);
+    btn.disabled = false;
+    btn.replaceChildren(...label);
+  }
+}
+
+function todoRow(t) {
+  const live = todoSessions(t);
+  const last = t.sessions.at(-1);
+  const resolveBtn = el('button', { class: 'go new review', title: 'New Claude session that starts working on this TODO (Alt+R)' }, 'Resolve', el('span', { class: 'key' }, 'Alt+R'));
+  resolveBtn.onclick = () => todoClaude(t, resolveBtn, true);
+  const chatBtn = el('button', { class: 'go new claude', title: 'New Claude session that knows about this TODO and waits for your message (Alt+C)' }, 'Chat', el('span', { class: 'key' }, 'Alt+C'));
+  chatBtn.onclick = () => todoClaude(t, chatBtn);
+  return el('div', { class: `pr${t.done ? ' done' : ''}`, 'data-key': t.id },
+    el('button', { class: 'check', role: 'checkbox', 'aria-checked': String(!!t.done), 'aria-label': 'Done', title: t.done ? 'Open again (Space)' : 'Mark as done (Space)', onclick: () => saveTodo(t, { done: !t.done }) }, t.done ? '✓' : ''),
+    el('button', { class: 'ti', title: `${t.text}${t.notes ? `\n\n${t.notes}` : ''}\n\nClick to edit`, onclick: () => editTodo(t) }, t.text),
+    t.notes ? el('span', { class: 'tag', title: t.notes }, 'notes') : null,
+    t.cwd ? el('span', { class: 'by', title: t.cwd }, t.cwd.split(/[\\/]/).filter(Boolean).pop() || t.cwd) : null,
+    el('span', { class: 'meta', title: t.done ? 'done' : 'added' }, age(t.done || t.created)),
+    ...live.slice(0, 2).map((s) => el('button', { class: 'go jump', title: `Go to session ${s.name} (Alt+→)`, onclick: () => select(s.id) }, `↪ ${s.name}`, el('span', { class: 'key' }, 'Alt+→'))),
+    !live.length && last?.sid ? el('button', { class: 'go jump', title: `Resume the conversation "${last.name}" (Alt+→)`, onclick: () => resume({ cwd: last.cwd, name: last.name, claude_sid: last.sid }) }, 'Resume', el('span', { class: 'key' }, 'Alt+→')) : null,
+    ...(t.done ? [] : [resolveBtn, chatBtn]),
+    el('button', { class: 'icon del', title: 'Delete (Del)', 'aria-label': 'Delete', onclick: () => deleteTodo(t) }, '×'));
+}
+
+function drawTodos() {
+  const q = $('#todos-q').value.trim();
+  const all = state.todos || [];
+  const sig = JSON.stringify([q, all, all.map((t) => todoSessions(t).map((s) => [s.id, s.name]))]);
+  if (sig === todosDrawn) return;
+  todosDrawn = sig;
+  const match = matcher(q);
+  const items = all.filter((t) => match([t.text, t.notes, t.cwd].join(' ')));
+  const open = items.filter((t) => !t.done).sort((a, b) => b.created - a.created);
+  const done = items.filter((t) => t.done).sort((a, b) => b.done - a.done);
+  const list = $('#todos-list');
+  list.replaceChildren();
+  if (!items.length) { list.append(el('div', { class: 'msg' }, q ? 'No matches' : 'No TODOs yet. Write one above and press Enter.')); return; }
+  for (const [title, group] of [['Open', open], ['Done', done]]) {
+    if (!group.length) continue;
+    list.append(el('h3', {}, title, el('span', { class: 'cnt' }, ` ${group.length}`)), ...group.map(todoRow));
+  }
+  listSelect('todos');
+}
+
+$('#todos-q').oninput = () => drawTodos();
+$('#todos-form').onsubmit = async (e) => {
+  e.preventDefault();
+  const text = $('#todos-text').value.trim();
+  if (!text) return;
+  $('#todos-text').value = '';
+  try {
+    const t = await api('POST', '/api/todos', { text, cwd: $('#todos-cwd').value });
+    listSel.todos = t.id;
+  } catch (err) {
+    if (!$('#todos-text').value) $('#todos-text').value = text;
+    toast(err.message, true);
+  }
+};
+$('#todos-text').addEventListener('keydown', (e) => {
+  if (e.altKey || e.ctrlKey || e.isComposing || (e.key !== 'ArrowDown' && e.key !== 'ArrowUp')) return;
+  e.preventDefault();
+  $('#todos-list').focus();
+});
+
+let editing = null; // TODO in the edit dialog
+
+function editTodo(t) {
+  editing = t;
+  $('#todo-text').value = t.text;
+  $('#todo-notes').value = t.notes;
+  $('#todo-cwd').value = t.cwd;
+  $('#todo-err').textContent = '';
+  $('#todo-dlg').showModal();
+}
+$('#todo-form').onsubmit = async (e) => {
+  e.preventDefault();
+  try {
+    await api('POST', `/api/todos/${editing.id}`, { text: $('#todo-text').value, notes: $('#todo-notes').value, cwd: $('#todo-cwd').value });
+    $('#todo-dlg').close();
+  } catch (err) { $('#todo-err').textContent = err.message; }
+};
+$('#todo-notes').addEventListener('keydown', (e) => {
+  if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); $('#todo-form').requestSubmit(); }
+});
+$('#todo-dlg').addEventListener('close', () => { if (page === 'todos') $('#todos-list').focus(); });
+
+// ------------------------------------------------------------ PR / work item / TODO page keys
 
 const listSel = {}; // page → key (URL) of the selected row, kept across reloads
 
@@ -1792,21 +1945,26 @@ function listKey(e) {
   else if (e.key === 'Home') listSelect(page, 0);
   else if (e.key === 'End') listSelect(page, rows.length - 1);
   else if (e.key === '/') $(`#${page}-q`).focus();
+  else if (page === 'todos' && e.key === 'Enter') button('.ti');
+  else if (page === 'todos' && e.key === ' ') button('.check');
+  else if (page === 'todos' && e.key === 'Delete') button('.del');
   else if (e.key === 'Enter') window.open(row.dataset.key, '_blank', 'noopener');
   else if (e.code === 'ArrowRight') button('.go.jump');
   else if (e.code === 'KeyC' && !e.shiftKey) button('.go.claude');
-  else if (e.code === 'KeyR' && !e.shiftKey && page === 'prs') button('.go.review');
+  else if (e.code === 'KeyR' && !e.shiftKey && page !== 'issues') button('.go.review');
   else return false;
   return true;
 }
 document.addEventListener('keydown', (e) => {
-  if ((page !== 'prs' && page !== 'issues') || e.ctrlKey || e.metaKey || document.querySelector('dialog[open]')) return;
+  if (!['prs', 'issues', 'todos'].includes(page) || e.ctrlKey || e.metaKey || document.querySelector('dialog[open]')) return;
   // Row actions: C / R / → in the list, Alt+C / Alt+R / Alt+→ anywhere (also while typing a search).
   if (e.altKey ? !['KeyC', 'KeyR', 'ArrowRight'].includes(e.code) : e.target.closest?.('input, textarea, .term')) return;
+  // A TODO button reached with Tab keeps its own Enter and Space.
+  if (page === 'todos' && (e.key === 'Enter' || e.key === ' ') && e.target.closest?.('button')) return;
   if (listKey(e)) e.preventDefault();
 });
 
-for (const name of ['prs', 'issues']) {
+for (const name of ['prs', 'issues', 'todos']) {
   searchKeys(name, (e) => !e.ctrlKey && ['ArrowDown', 'ArrowUp', 'PageDown', 'PageUp', 'Enter'].includes(e.key) && listKey(e));
 }
 

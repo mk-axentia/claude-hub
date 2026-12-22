@@ -303,7 +303,7 @@ body.page #preview { display: none; }
 .items-list .go.new { visibility: hidden; }
 .items-list .pr:hover .go.new { visibility: visible; }
 @media (hover: none) { .items-list .go.new { visibility: visible; } }
-#prs-count, #issues-count { display: flex; gap: 6px; align-items: center; }
+#prs-count, #issues-count, #todos-count { display: flex; gap: 6px; align-items: center; }
 .items-list .pr:hover { background: var(--hover); }
 .items-list .pr.sel { background: var(--active); box-shadow: inset 2px 0 var(--accent); }
 .items-list .pr.sel .go.new { visibility: visible; }
@@ -322,6 +322,23 @@ body.page #preview { display: none; }
 .items-list .meta { flex: none; color: var(--dim); font-size: 11px; min-width: 2.5em; text-align: right; }
 .items-list .msg { color: var(--dim); padding: 12px; }
 .items-list .err { color: var(--err); padding: 6px 12px; font-size: 12px; }
+
+#todos-form { display: flex; gap: 8px; padding: 12px 24px 4px; }
+#todos-form input { min-width: 0; font: inherit; padding: 6px 9px; background: var(--bg); color: var(--fg);
+  border: 1px solid var(--line); border-radius: 6px; outline: none; }
+#todos-form input:focus { border-color: var(--accent); }
+#todos-text { flex: 1; }
+#todos-cwd { flex: 0 1 260px; }
+#todos-list button.ti { padding: 0; border: 0; background: none; text-align: left; }
+#todos-list .check { flex: none; width: 17px; height: 17px; padding: 0; border-radius: 4px; border-color: var(--dim); background: none;
+  color: var(--idle); font-size: 12px; line-height: 1; }
+#todos-list .check:hover { border-color: var(--idle); }
+#todos-list .done .ti { color: var(--dim); text-decoration: line-through; }
+#todos-list .del { visibility: hidden; }
+#todos-list .pr:hover .del, #todos-list .pr.sel .del { visibility: visible; }
+@media (hover: none) { #todos-list .del { visibility: visible; } }
+.row textarea { font: inherit; padding: 6px 8px; resize: vertical; background: var(--bg); color: var(--fg);
+  border: 1px solid var(--line); border-radius: 6px; }
 
 /* Touch devices: type in a normal text box instead of the terminal (phone keyboards'
    autocorrect re-sends whole words into xterm). */

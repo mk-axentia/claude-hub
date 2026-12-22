@@ -114,6 +114,10 @@ pub fn state_file() -> PathBuf {
     home().join(".local/state/claude-hub/state.json")
 }
 
+pub fn todos_file() -> PathBuf {
+    home().join(".local/state/claude-hub/todos.json")
+}
+
 pub fn token_file() -> PathBuf {
     config_dir().join("token")
 }
