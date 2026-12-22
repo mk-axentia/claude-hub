@@ -47,6 +47,12 @@ closing the browser does not affect the sessions; reopen the page and they are t
   session keeps its own unsent text. Questions and permissions are still answered in the
   terminal; meanwhile Enter in the box does not send. `/` or `!` as first character continues in
   the terminal. Alt+K moves between box and terminal, Alt+Shift+K hides the box.
+- Chat view: a Claude session's conversation as formatted text over its terminal, read from
+  Claude Code's transcript (`src/chat.rs`): messages, answers, and tool calls folded into one
+  line. Text shows per finished block, not word by word. The terminal shows below it while
+  Claude asks something, or on Alt+K, `/` and `!`. Alt+L switches to the terminal only. A
+  session without messages yet shows its terminal. After a rewind the undone messages remain
+  in the chat, as they do in the transcript.
 - Session shell: Ctrl+` (or `>_` on a Claude session in the sidebar) opens a shell
   drawer under that Claude session, started in its directory. Each Claude session
   has its own; Ctrl+` again focuses it / closes the drawer (the shell keeps running).

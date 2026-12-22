@@ -411,6 +411,8 @@ function select(id) {
     safeFit(t);
     if (!t.ws || t.ws.readyState > 1) connectTerm(t);
   }
+  peek = false;
+  cameFromTerminal = false;
   showComposer();
   layout();
   if (panelFor !== id) restorePanel();
@@ -418,6 +420,7 @@ function select(id) {
   if (window.matchMedia('(max-width: 760px)').matches) document.body.classList.add('side-hidden');
   focusSession();
   render();
+  pollChat();
   showPendingCopy();
 }
 
@@ -560,6 +563,8 @@ const SHORTCUTS = [
     ['Enter / Shift+Enter', 'Send / newline'],
     ['Alt+K', 'Switch between the prompt box and the terminal'],
     ['Alt+Shift+K', 'Hide or show the prompt box'],
+    ['Alt+L', 'Chat view or terminal view'],
+    ['PgUp / PgDn', 'Scroll the chat'],
     ['Shift+Tab', 'Next permission mode'],
     ['Esc', 'Stop Claude while it is working'],
     ['↑ ↓', 'Earlier prompts sent from the box (when it is empty)'],
@@ -759,6 +764,7 @@ function globalShortcut(e) {
   if (e.code === 'KeyO') { togglePorts(); return true; }
   if (e.code === 'KeyV') { pasteAsFile(); return true; }
   if (e.code === 'KeyC' && page !== 'prs' && page !== 'issues') { newFile(); return true; }
+  if (e.code === 'KeyL') { toggleChat(); return true; }
   if (e.code === 'KeyK') { toggleComposer(e.shiftKey); return true; }
   if (e.code === 'KeyY') { switchFoundry(); return true; }
   if (e.code === 'KeyE') { toggleEdit(); return true; }
@@ -2174,6 +2180,8 @@ function showComposer() {
   $('#composer').hidden = !on;
   document.body.classList.toggle('composer', on);
   $('#cx-show').hidden = on || TOUCH || currentSession()?.kind !== 'claude';
+  if (currentSession()?.status === 'working') peek = false;
+  layoutChat();
   if (!on) return;
   const s = currentSession();
   if (composerFor !== s.id) {
@@ -2247,6 +2255,9 @@ async function sendComposer(force) {
   recall = -1;
   setComposerText('');
   renderAttachments();
+  peek = false;
+  addPending(s.id, [quotePaths(paths).trim(), text].filter(Boolean).join(' '));
+  layoutChat();
   // Paths are a paste of their own, and each paste gets a moment to land before the next key.
   const pause = (ms) => new Promise((r) => setTimeout(r, ms));
   if (paths.length) { t.term.paste(quotePaths(paths)); await pause(250); }
@@ -2263,19 +2274,20 @@ function toggleComposer(hide) {
     showComposer();
   }
   if (composerShown() && document.activeElement !== $('#cx-text')) $('#cx-text').focus();
-  else terms.get(current)?.term.focus();
+  else openTerminal();
 }
 
 {
   const form = $('#composer'), text = $('#cx-text');
   new ResizeObserver(() => document.body.style.setProperty('--cx-h', form.offsetHeight + 'px')).observe(form);
-  text.addEventListener('input', () => { recall = -1; draftOf(composerFor).text = text.value; growComposer(); saveDrafts(); });
+  text.addEventListener('input', () => { recall = -1; cameFromTerminal = false; draftOf(composerFor).text = text.value; growComposer(); saveDrafts(); });
   form.addEventListener('submit', (e) => { e.preventDefault(); sendComposer(false); text.focus(); });
   // Clicking anywhere in the box puts the cursor in the text.
   $('#cx-box').addEventListener('click', (e) => { if (!e.target.closest('button, textarea')) text.focus(); });
   $('#cx-stop').onclick = () => { typeKeys(terms.get(current), '\x1b'); text.focus(); };
   $('#cx-mode').onclick = () => { typeKeys(terms.get(current), '\x1b[Z'); text.focus(); };
-  $('#cx-answer').onclick = () => terms.get(current)?.term.focus();
+  $('#cx-answer').onclick = openTerminal;
+  text.addEventListener('focus', () => { if (peek) { peek = false; layoutChat(); } });
   $('#cx-hide').onclick = () => toggleComposer(true);
   $('#cx-show').onclick = () => toggleComposer(false);
   $('#cx-attach').onclick = () => $('#cx-pick').click();
@@ -2288,7 +2300,13 @@ function toggleComposer(hide) {
     if (e.key === 'Escape' && currentSession()?.status === 'working') { e.preventDefault(); typeKeys(t, '\x1b'); return; }
     if (!text.value && (e.key === '/' || e.key === '!') && currentSession()?.status !== 'waiting') {
       e.preventDefault();
-      if (typeKeys(t, e.key)) t.term.focus();
+      if (typeKeys(t, e.key)) openTerminal();
+      return;
+    }
+    const c = chatOf(currentSession());
+    if (c && (e.key === 'PageUp' || e.key === 'PageDown')) {
+      e.preventDefault();
+      c.el.scrollBy({ top: (e.key === 'PageUp' ? -0.85 : 0.85) * c.el.clientHeight });
       return;
     }
     const list = sentPrompts.get(composerFor) || [];
@@ -2303,6 +2321,234 @@ function toggleComposer(hide) {
     }
   });
 }
+
+// ------------------------------------------------------------ chat view (over a Claude session's terminal)
+
+// The conversation as text, read from Claude Code's transcript (server: chat.rs). The terminal
+// keeps running underneath, and shows below the chat for what only it can do: answering
+// questions and permissions, and Claude's / menus.
+const chats = new Map(); // session id -> { sid, next, el, body, tools, group, pending, items }
+let peek = false;        // the user asked for the terminal
+let cameFromTerminal = false; // focus was moved to the box when the terminal was covered again
+let chatTimer = null;
+
+/** The session's chat, when it is to be shown: needs the prompt box, since the terminal is covered. */
+function chatOf(s) {
+  if (!s || !composerShown() || localStorageGet('chat') === '0') return null;
+  const c = chats.get(s.id);
+  return c?.items && c.sid === s.claude_sid ? c : null;
+}
+
+/** Show chat, terminal or both, for the current session's state. */
+function layoutChat() {
+  const s = currentSession(), c = chatOf(s), b = document.body.classList;
+  for (const [id, x] of chats) {
+    if (!state.sessions.some((y) => y.id === id)) { x.el.remove(); chats.delete(id); } else x.el.hidden = x !== c;
+  }
+  const split = !!c && (peek || s.status === 'waiting');
+  const was = [b.contains('chat'), b.contains('chat-split')];
+  b.toggle('chat', !!c);
+  b.toggle('chat-split', split);
+  $('#cx-view').hidden = !composerShown() || !chats.get(current)?.items;
+  $('#cx-view').textContent = c ? 'Terminal view' : 'Chat view';
+  if (c) {
+    c.busy.hidden = s.status !== 'working';
+    for (const p of c.pending) {
+      const lost = s.status === 'idle' && Date.now() - p.at > 8000;
+      p.label.textContent = lost ? 'Not received yet: look in the terminal' : s.status === 'working' ? 'Queued' : 'Sending…';
+    }
+  }
+  if (was[0] === !!c && was[1] === split) return;
+  const t = terms.get(current);
+  if (t) { safeFit(t); t.term.scrollToBottom(); }
+  if (c) toBottom(c);
+  const inTerm = t?.el.contains(document.activeElement);
+  if (c && !split && inTerm) { $('#cx-text').focus(); cameFromTerminal = true; }
+  // The next question of a series: go on answering in the terminal.
+  else if (split && s.status === 'waiting' && cameFromTerminal && document.activeElement === $('#cx-text')) t?.term.focus();
+}
+
+/** Put the user in the terminal, showing it if the chat covers it. */
+function openTerminal() {
+  peek = true;
+  layoutChat();
+  terms.get(current)?.term.focus();
+}
+
+const atBottom = (c) => c.el.scrollHeight - c.el.scrollTop - c.el.clientHeight < 60;
+function toBottom(c) { c.el.scrollTop = c.el.scrollHeight; }
+
+function makeChat(s) {
+  chats.get(s.id)?.el.remove();
+  const body = el('div', { class: 'cv-body' });
+  const busy = el('div', { class: 'cv-busy' }, el('i'), 'Working…');
+  const node = el('div', { class: 'cv', tabindex: '-1' }, el('div', { class: 'cv-col' }, body, busy));
+  node.hidden = true;
+  $('#chat').append(node);
+  const c = { sid: s.claude_sid, next: 0, el: node, body, busy, tools: new Map(), group: null, pending: [], items: 0 };
+  chats.set(s.id, c);
+  return c;
+}
+
+async function pollChat() {
+  clearTimeout(chatTimer);
+  const s = currentSession();
+  if (s?.claude_sid && !document.hidden && composerShown() && localStorageGet('chat') !== '0') {
+    let c = chats.get(s.id);
+    if (!c || c.sid !== s.claude_sid) c = makeChat(s);
+    try { await loadChat(s, c); } catch { /* an older hub, or not reachable: the terminal shows */ }
+    layoutChat();
+  }
+  clearTimeout(chatTimer);
+  chatTimer = setTimeout(pollChat, 1000);
+}
+
+async function loadChat(s, c, all) {
+  if (c.loading) return;
+  c.loading = true;
+  try {
+    const r = await fetch(onHub(`/api/chat?sid=${encodeURIComponent(c.sid)}&from=${all ? 0 : c.next}&all=${!!all}`, hubOf(s.id)));
+    if (!r.ok) return;
+    const chunk = await r.json();
+    const stick = atBottom(c) || !c.items;
+    const fromEnd = c.el.scrollHeight - c.el.scrollTop;
+    if (chunk.reset || all) { c.body.replaceChildren(); c.tools.clear(); c.group = null; c.items = 0; }
+    c.next = chunk.next;
+    if (chunk.skipped) {
+      c.body.append(el('button', { class: 'cv-older', onclick: () => loadChat(s, c, true) }, `Show ${chunk.skipped} earlier items`));
+    }
+    for (const i of chunk.items) addItem(c, i);
+    c.items += chunk.items.length;
+    if (all) c.el.scrollTop = c.el.scrollHeight - fromEnd;
+    else if (stick && chunk.items.length) { layoutChat(); toBottom(c); }
+  } finally { c.loading = false; }
+}
+
+/** Append to the conversation, above messages that are still on their way. */
+function put(c, node) {
+  c.body.insertBefore(node, c.pending[0]?.node || null);
+  return node;
+}
+
+function addItem(c, i) {
+  if (i.k === 'result') { addResult(c, i); return; }
+  if (i.k === 'tool') { addTool(c, i); return; }
+  c.group = null;
+  if (i.k === 'user') {
+    const n = c.pending.findIndex((p) => p.text.trim() === i.text.trim());
+    for (const p of c.pending.splice(0, n < 0 ? Math.min(1, c.pending.length) : n + 1)) p.node.remove();
+    put(c, el('div', { class: 'cv-user' }, i.text, i.images ? el('div', { class: 'cv-dim' }, `${i.images} image${i.images > 1 ? 's' : ''}`) : null));
+  } else if (i.k === 'text') {
+    const node = put(c, el('div', { class: `cv-text${i.error ? ' err' : ''}` }));
+    node.innerHTML = i.text; // made safe by the server (chat.rs, markdown)
+    dressText(node);
+  } else put(c, el('div', { class: 'cv-note' }, i.text));
+}
+
+/** Code gets a copy button, and file names open the preview. */
+function dressText(node) {
+  for (const pre of node.querySelectorAll('pre')) {
+    const code = pre.textContent;
+    const wrap = el('div', { class: 'cv-code' });
+    pre.replaceWith(wrap);
+    wrap.append(pre, el('button', { class: 'icon', title: 'Copy', onclick: async () => {
+      try { await navigator.clipboard.writeText(code); toast('Copied'); } catch (e) { toast(`Copy failed: ${e.message}`, true); }
+    } }, 'Copy'));
+  }
+  for (const t of node.querySelectorAll('table')) { const w = el('div', { class: 'cv-table' }); t.replaceWith(w); w.append(t); }
+  for (const code of node.querySelectorAll('code')) {
+    if (code.closest('pre, a')) continue;
+    const path = code.textContent.replace(/:\d+(:\d+)?$/, '');
+    if ([...path.matchAll(FILE_RE)].some((m) => m[0] === path)) code.dataset.path = path;
+  }
+  for (const a of node.querySelectorAll('a')) {
+    const href = a.getAttribute('href') || '';
+    if (href.startsWith('hubfile:')) {
+      let path = href.slice(8);
+      try { path = decodeURIComponent(path); } catch { }
+      a.removeAttribute('href');
+      if (!path.startsWith('#')) a.dataset.path = path.replace(/#.*$/, '').replace(/:\d+(:\d+)?$/, '');
+    } else { a.target = '_blank'; a.rel = 'noopener noreferrer'; }
+  }
+}
+
+const TOOL_WORDS = {
+  Bash: ['Ran', 'command'], PowerShell: ['Ran', 'command'], Edit: ['Edited', 'file'], Write: ['Wrote', 'file'],
+  Read: ['Read', 'file'], Grep: ['Searched', 'time'], Glob: ['Searched', 'time'], WebSearch: ['Searched the web', 'time'],
+  Agent: ['Started', 'agent'], Task: ['Started', 'agent'],
+};
+
+/** "Ran 3 commands, edited 1 file": what a run of tool calls did. */
+function toolSummary({ names, failed }) {
+  const n = new Map();
+  for (const name of names) {
+    const w = (TOOL_WORDS[name] || ['Used', 'tool']).join('|');
+    n.set(w, (n.get(w) || 0) + 1);
+  }
+  const text = [...n].map(([w, k]) => { const [verb, noun] = w.split('|'); return `${verb} ${k} ${noun}${k > 1 ? 's' : ''}`; }).join(', ').toLowerCase();
+  return text[0].toUpperCase() + text.slice(1) + (failed ? ` (${failed} failed)` : '');
+}
+
+function addTool(c, i) {
+  if (!c.group) {
+    const sum = el('span', {}), last = el('span', { class: 'cv-dim' });
+    const node = put(c, el('details', { class: 'cv-tools' }, el('summary', {}, sum, last)));
+    c.group = { node, sum, last, names: [], failed: 0 };
+  }
+  const g = c.group;
+  g.names.push(i.name);
+  g.sum.textContent = toolSummary(g);
+  const name = i.name.replace(/^mcp__(?:claude_ai_)?(.+?)__/, '$1: ');
+  const title = /^(Edit|Write|Read)$/.test(i.name) ? i.title.split(/[\\/]/).pop() : i.title;
+  g.last.textContent = title;
+  const lines = (text, cls) => text ? text.replace(/\n$/, '').split('\n').map((l) => el('div', { class: cls }, l || ' ')) : [];
+  const node = el('details', { class: 'cv-tool' },
+    el('summary', { title: i.title }, el('b', {}, name), ' ', el('span', { class: 'cv-dim' }, title)),
+    i.input ? el('pre', {}, i.input) : null,
+    i.old || i.new ? el('pre', { class: 'cv-diff' }, ...lines(i.old, 'd'), ...lines(i.new, 'a')) : null);
+  g.node.append(node);
+  c.tools.set(i.id, { node, group: g });
+}
+
+function addResult(c, i) {
+  const t = c.tools.get(i.id);
+  if (!t) return;
+  if (i.text) t.node.append(el('pre', { class: i.error ? 'cv-out err' : 'cv-out' }, i.text));
+  if (i.error) {
+    t.node.classList.add('failed');
+    t.group.failed++;
+    t.group.sum.textContent = toolSummary(t.group);
+  }
+}
+
+/** Show a message as sent before Claude Code has it in the transcript. */
+function addPending(id, text) {
+  const c = chatOf(state.sessions.find((s) => s.id === id));
+  if (!c) return;
+  const label = el('div', { class: 'cv-dim' }, 'Sending…');
+  const node = el('div', { class: 'cv-user pending' }, text, label);
+  c.body.append(node);
+  c.pending.push({ text, node, label, at: Date.now() });
+  toBottom(c);
+}
+
+$('#chat').addEventListener('click', (e) => {
+  const path = e.target.closest('[data-path]')?.dataset.path;
+  if (path) { e.preventDefault(); preview(slashes(path, hubOf(current)), sessionCwd(current)); }
+});
+$('#cx-view').onclick = () => toggleChat();
+
+/** Alt+L: chat or terminal only. */
+function toggleChat() {
+  if (!composerShown()) { toast('The chat view needs the prompt box (Alt+K)'); return; }
+  localStorageSet('chat', localStorageGet('chat') === '0' ? '1' : '0');
+  peek = false;
+  layoutChat();
+  pollChat();
+  focusSession();
+}
+document.addEventListener('visibilitychange', () => { if (!document.hidden) pollChat(); });
+pollChat();
 
 // ------------------------------------------------------------ compose bar (touch devices)
 

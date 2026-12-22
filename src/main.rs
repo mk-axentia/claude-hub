@@ -1,3 +1,4 @@
+mod chat;
 mod edit;
 mod forwards;
 mod history;

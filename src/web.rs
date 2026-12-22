@@ -1,7 +1,7 @@
 //! HTTP + WebSocket server. Binds to localhost only; reach it through an SSH tunnel
 //! (Linux) or open it directly on the same machine (Windows).
 
-use crate::{edit, forwards, history, issues, paths, peers, ports, prs, tmux, usage, view};
+use crate::{chat, edit, forwards, history, issues, paths, peers, ports, prs, tmux, usage, view};
 use axum::{
     Json, Router,
     extract::{
@@ -126,6 +126,7 @@ pub async fn serve() -> anyhow::Result<()> {
         .route("/api/sessions/{id}", delete(kill_session))
         .route("/api/ended/{sid}", delete(forget_ended))
         .route("/api/history", get(conversations))
+        .route("/api/chat", get(chat_items))
         .route("/api/dirs", get(dirs))
         .route("/api/term/{id}", get(term_ws))
         .route("/api/file", get(file))
@@ -613,6 +614,25 @@ struct HistoryQuery {
 async fn conversations(Query(q): Query<HistoryQuery>) -> Response {
     let list = tokio::task::spawn_blocking(move || history::list(&q.cwd, 25)).await.unwrap_or_default();
     Json(list).into_response()
+}
+
+#[derive(Deserialize)]
+struct ChatQuery {
+    sid: String,
+    #[serde(default)]
+    from: u64,
+    #[serde(default)]
+    all: bool,
+}
+
+/// A conversation's messages after byte `from` of its transcript (the page polls this).
+async fn chat_items(Query(q): Query<ChatQuery>) -> Response {
+    match tokio::task::spawn_blocking(move || chat::read(&q.sid, q.from, q.all)).await {
+        Ok(Ok(Some(chunk))) => Json(chunk).into_response(),
+        Ok(Ok(None)) => (StatusCode::NOT_FOUND, "no transcript").into_response(),
+        Ok(Err(e)) => err(e),
+        Err(e) => err(e.into()),
+    }
 }
 
 /// Directory suggestions: session cwds plus git repos directly under the repo roots ($HOME).
