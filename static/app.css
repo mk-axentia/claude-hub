@@ -364,7 +364,7 @@ body.composer #terms { bottom: var(--cx-h, 104px); }
 #cx-row { display: flex; align-items: center; gap: 4px; margin: 8px 0 0 -6px; }
 #cx-row .icon:hover, #cx-show:hover { background: var(--active); color: var(--fg); }
 #cx-attach { font-size: 19px; line-height: 1; padding: 4px 8px; }
-#cx-mode, #cx-hide, #cx-view { font-size: 12px; padding: 5px 8px; }
+#cx-mode, #cx-hide, #cx-view, #cx-suggest { font-size: 12px; padding: 5px 8px; }
 #cx-attach + #cx-mode { margin-right: auto; }
 #cx-send, #cx-stop { width: 30px; height: 30px; flex: none; padding: 0; border-radius: 8px; display: grid; place-items: center; }
 #cx-send { background: var(--accent); border-color: var(--accent); color: #fff; font-size: 17px; }

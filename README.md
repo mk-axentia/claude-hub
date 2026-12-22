@@ -44,7 +44,8 @@ closing the browser does not affect the sessions; reopen the page and they are t
 - Prompt box: Claude sessions have a text box under the terminal (not on touch devices, which
   have the compose bar). Enter sends, Shift+Enter is a newline, pasted or dropped files become
   attachments, and there are buttons for the permission mode and for stopping Claude. Each
-  session keeps its own unsent text. Questions and permissions are still answered in the
+  session keeps its own unsent text. Claude Code's suggested next prompt shows as grey
+  text in the empty box; Tab or → fills it in. Questions and permissions are still answered in the
   terminal; meanwhile Enter in the box does not send. `/` or `!` as first character continues in
   the terminal. Alt+K moves between box and terminal, Alt+Shift+K hides the box.
 - Chat view: a Claude session's conversation as formatted text over its terminal, read from

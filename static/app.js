@@ -565,6 +565,7 @@ const SHORTCUTS = [
     ['Alt+Shift+K', 'Hide or show the prompt box'],
     ['Alt+L', 'Chat view or terminal view'],
     ['PgUp / PgDn', 'Scroll the chat'],
+    ['Tab / →', 'Use the suggested prompt (grey text in the empty box)'],
     ['Shift+Tab', 'Next permission mode'],
     ['Esc', 'Stop Claude while it is working'],
     ['↑ ↓', 'Earlier prompts sent from the box (when it is empty)'],
@@ -2172,6 +2173,7 @@ function setComposerText(v) {
   $('#cx-text').value = v;
   draftOf(composerFor).text = v;
   growComposer();
+  $('#cx-suggest').hidden = !suggestion || !!v;
 }
 
 /** Bring the box in line with the current session: visibility, draft and status. */
@@ -2194,7 +2196,7 @@ function showComposer() {
   $('#cx-stop').hidden = s.status !== 'working';
   $('#cx-wait').hidden = s.status !== 'waiting';
   $('#cx-wait-text').textContent = `Claude ${WAITING[s.reason] || WAITING.permission}: answer in the terminal above.`;
-  $('#cx-text').placeholder = s.status === 'working' ? 'Claude is working. Send a message to queue it' : 'Message Claude   ( / for commands )';
+  showSuggestion();
 }
 
 function renderAttachments() {
@@ -2230,8 +2232,48 @@ function readMode() {
   }
   $('#cx-mode-name').textContent = mode ? mode[0].toUpperCase() + mode.slice(1) : 'Mode';
 }
+
+let suggestion = ''; // what Claude Code proposes as the next prompt, shown grey in the box
+
+/** Claude Code's suggested next prompt: the dim text after the ❯ of its own (covered) prompt. */
+function readSuggestion() {
+  const b = terms.get(current)?.term.buffer.active;
+  if (!b || currentSession()?.status !== 'idle') return '';
+  let y = b.length - 1;
+  // Its prompt has a no-break space after the ❯; earlier messages in the conversation do not.
+  while (y >= 0 && !b.getLine(y)?.translateToString(true).startsWith('❯\u00a0')) y--;
+  const rows = [];
+  for (let first = y; y >= 0 && y < b.length; y++) {
+    const line = b.getLine(y), text = line.translateToString(true).slice(2).trim();
+    if (!text || (y > first && line.translateToString(true).startsWith('─'))) break;
+    for (let x = 2; x < line.length; x++) {
+      const cell = line.getCell(x);
+      if (cell.getChars().trim() && !cell.isDim()) return ''; // typed text
+    }
+    rows.push(text);
+  }
+  const text = rows.join(' ');
+  return /^Try "/.test(text) ? '' : text; // the example in a new session
+}
+
+function showSuggestion() {
+  suggestion = readSuggestion();
+  $('#cx-text').placeholder = suggestion
+    || (currentSession()?.status === 'working' ? 'Claude is working. Send a message to queue it' : 'Message Claude   ( / for commands )');
+  $('#cx-suggest').hidden = !suggestion || !!$('#cx-text').value;
+}
+
+/** Put the suggestion in the box, to edit or send. */
+function takeSuggestion() {
+  if (!suggestion || $('#cx-text').value) return false;
+  setComposerText(suggestion);
+  saveDrafts();
+  $('#cx-text').focus();
+  return true;
+}
+
 let modeTimer = null;
-function readModeSoon() { modeTimer ??= setTimeout(() => { modeTimer = null; readMode(); }, 300); }
+function readModeSoon() { modeTimer ??= setTimeout(() => { modeTimer = null; readMode(); showSuggestion(); }, 300); }
 
 /** Send keys to the session as if typed in its terminal; false when it is not connected. */
 function typeKeys(t, s) {
@@ -2280,7 +2322,8 @@ function toggleComposer(hide) {
 {
   const form = $('#composer'), text = $('#cx-text');
   new ResizeObserver(() => document.body.style.setProperty('--cx-h', form.offsetHeight + 'px')).observe(form);
-  text.addEventListener('input', () => { recall = -1; cameFromTerminal = false; draftOf(composerFor).text = text.value; growComposer(); saveDrafts(); });
+  text.addEventListener('input', () => { recall = -1; cameFromTerminal = false; draftOf(composerFor).text = text.value; growComposer(); saveDrafts(); $('#cx-suggest').hidden = !suggestion || !!text.value; });
+  $('#cx-suggest').onclick = takeSuggestion;
   form.addEventListener('submit', (e) => { e.preventDefault(); sendComposer(false); text.focus(); });
   // Clicking anywhere in the box puts the cursor in the text.
   $('#cx-box').addEventListener('click', (e) => { if (!e.target.closest('button, textarea')) text.focus(); });
@@ -2297,6 +2340,7 @@ function toggleComposer(hide) {
     const t = terms.get(current);
     if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendComposer(e.ctrlKey); return; }
     if (e.key === 'Tab' && e.shiftKey) { e.preventDefault(); typeKeys(t, '\x1b[Z'); return; }
+    if ((e.key === 'Tab' || e.key === 'ArrowRight') && !e.shiftKey && !e.ctrlKey && takeSuggestion()) { e.preventDefault(); return; }
     if (e.key === 'Escape' && currentSession()?.status === 'working') { e.preventDefault(); typeKeys(t, '\x1b'); return; }
     if (!text.value && (e.key === '/' || e.key === '!') && currentSession()?.status !== 'waiting') {
       e.preventDefault();
