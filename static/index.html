@@ -284,6 +284,14 @@
     <label class="row">Folder
       <input id="todo-cwd" list="todo-dirs" spellcheck="false" autocomplete="off" placeholder="Default folder">
     </label>
+    <div class="row"><label for="todo-remind">Remind me</label>
+      <div class="remind">
+        <input id="todo-remind" type="datetime-local">
+        <button type="button" data-remind="hour">In 1 hour</button>
+        <button type="button" data-remind="tomorrow">Tomorrow 9:00</button>
+        <button type="button" data-remind="">None</button>
+      </div>
+    </div>
     <p id="todo-err" class="err"></p>
     <div class="actions">
       <button type="button" onclick="this.closest('dialog').close()">Cancel</button>

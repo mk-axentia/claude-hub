@@ -118,7 +118,9 @@ closing the browser does not affect the sessions; reopen the page and they are t
   with the work item in its system prompt and its link under the session in the sidebar (📋).
 - TODOs (sidebar, Alt+D): your own list. Type one and press Enter; the folder next to it is where
   its Claude sessions start (default: the current session's). Click a TODO to edit it or add notes,
-  tick it off with the box (Space). **Resolve** starts a Claude session that gets going on it with
+  tick it off with the box (Space). **Remind** sets a time: when it has passed, the hub chimes and
+  shows a message, plus a desktop notification when its window is not in focus. That needs a hub
+  window open somewhere; otherwise it comes when you next open one. **Resolve** starts a Claude session that gets going on it with
   the text and notes as its first message; **Chat** starts one that has the TODO in its system
   prompt and waits for you. **↪ name** jumps to a live session started from it, **Resume** reopens
   the last one when it has ended. Kept in `~/.local/state/claude-hub/todos.json` on the front hub
