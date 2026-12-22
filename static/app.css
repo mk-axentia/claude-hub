@@ -337,6 +337,12 @@ body.page #preview { display: none; }
 #todos-list .del { visibility: hidden; }
 #todos-list .pr:hover .del, #todos-list .pr.sel .del { visibility: visible; }
 @media (hover: none) { #todos-list .del { visibility: visible; } }
+#todos-list button.tag { background: none; line-height: 1.5; }
+#todos-list button.tag.due { border-color: var(--waiting); color: var(--waiting); }
+#todos-count .due { color: var(--waiting); }
+#todo-dlg .remind { display: flex; flex-wrap: wrap; gap: 6px; }
+#todo-dlg .remind input { flex: 1 1 180px; min-width: 0; color-scheme: dark; }
+#todo-dlg .remind button { padding: 2px 8px; font-size: 12px; }
 .row textarea { font: inherit; padding: 6px 8px; resize: vertical; background: var(--bg); color: var(--fg);
   border: 1px solid var(--line); border-radius: 6px; }
 

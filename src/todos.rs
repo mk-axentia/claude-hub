@@ -25,6 +25,9 @@ pub struct Todo {
     /// When it was marked done (ms), 0 while open.
     #[serde(default)]
     pub done: u64,
+    /// When to remind the user of it (ms), 0 = no reminder.
+    #[serde(default)]
+    pub remind: u64,
     /// Claude sessions started from it, oldest first.
     #[serde(default)]
     pub sessions: Vec<Started>,
@@ -48,6 +51,22 @@ pub struct Change {
     pub notes: Option<String>,
     pub cwd: Option<String>,
     pub done: Option<bool>,
+    /// ms, 0 removes the reminder.
+    pub remind: Option<u64>,
+}
+
+/// A TODO as the browser gets it.
+#[derive(Serialize)]
+pub struct Shown {
+    #[serde(flatten)]
+    todo: Todo,
+    /// Its reminder has passed and it is still open. Decided here rather than by a timer in the
+    /// page: browsers slow those down in background windows.
+    due: bool,
+}
+
+pub fn shown(list: Vec<Todo>, now: u64) -> Vec<Shown> {
+    list.into_iter().map(|todo| Shown { due: todo.done == 0 && todo.remind > 0 && todo.remind <= now, todo }).collect()
 }
 
 #[derive(Clone)]
@@ -89,6 +108,7 @@ impl Todos {
             cwd: String::new(),
             created: tmux::now_ms(),
             done: 0,
+            remind: 0,
             sessions: vec![],
         };
         apply(&mut todo, change)?;
@@ -186,6 +206,9 @@ fn apply(todo: &mut Todo, change: Change) -> anyhow::Result<()> {
     if let Some(cwd) = change.cwd {
         todo.cwd = cwd.trim().to_string();
     }
+    if let Some(remind) = change.remind {
+        todo.remind = remind;
+    }
     match change.done {
         Some(true) if todo.done == 0 => todo.done = tmux::now_ms(),
         Some(false) => todo.done = 0,
@@ -251,6 +274,26 @@ mod tests {
         assert_eq!((list[0].text.as_str(), list[0].notes.as_str()), ("Laga skärmen", "n"));
         again.update(&a.id, Change { done: Some(false), ..Default::default() }).unwrap();
         assert_eq!(again.get(&a.id).unwrap().done, 0);
+        std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn reminders() {
+        let file = temp();
+        let todos = Todos::load(file.clone()).unwrap();
+        let id = todos.add(text("a")).unwrap().id;
+        let set = |change| todos.update(&id, change).unwrap();
+        let due = |now| serde_json::to_value(shown(todos.track(&[]), now)).unwrap()[0]["due"].as_bool().unwrap();
+        assert!(!due(1000));
+        set(Change { remind: Some(1000), ..Default::default() });
+        assert_eq!((due(999), due(1000)), (false, true));
+        // Other changes keep it; a done TODO is not due.
+        set(text("b"));
+        assert!(due(1000));
+        set(Change { done: Some(true), ..Default::default() });
+        assert!(!due(1000));
+        set(Change { done: Some(false), remind: Some(0), ..Default::default() });
+        assert!(!due(1000));
         std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
     }
 

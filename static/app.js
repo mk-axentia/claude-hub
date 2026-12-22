@@ -159,6 +159,7 @@ function onState() {
     localStorageSet('panels', JSON.stringify(panels));
   }
   render();
+  remindTodos();
   listOrder = ordered().flat().map((x) => x.id);
 }
 
@@ -182,17 +183,21 @@ const WAITING = {
   plan: 'wants you to approve a plan',
 };
 
-async function attention(s, what, away) {
+function attention(s, what, away) {
   if (!away) return;
   unseen.add(s.id);
+  notify(`${s.name}: ${what}`, { body: cleanTitle(s) || s.cwd, tag: s.id, data: { id: s.id } }, () => select(s.id));
+}
+
+/** Desktop notification. `data` tells the service worker where a click goes; `onclick` is for when there is none. */
+async function notify(title, opts, onclick) {
   if (!('Notification' in window) || Notification.permission !== 'granted') return;
-  const title = `${s.name}: ${what}`;
-  const opts = { body: cleanTitle(s) || s.cwd, tag: s.id, renotify: true, icon: '/static/icon-192.png', data: { id: s.id } };
+  opts = { renotify: true, icon: '/static/icon-192.png', ...opts };
   // Via the service worker when available: works in the installed app and routes clicks.
   const reg = await navigator.serviceWorker?.getRegistration().catch(() => null);
   if (reg) { reg.showNotification(title, opts); return; }
   const n = new Notification(title, opts);
-  n.onclick = () => { window.focus(); select(s.id); n.close(); };
+  n.onclick = () => { window.focus(); onclick(); n.close(); };
 }
 
 // ------------------------------------------------------------ sidebar
@@ -1044,11 +1049,15 @@ document.addEventListener('click', () => {
 connectEvents();
 if ('serviceWorker' in navigator) {
   navigator.serviceWorker.register('/sw.js').catch(() => {});
-  navigator.serviceWorker.addEventListener('message', (e) => { if (e.data?.select) select(e.data.select); });
+  navigator.serviceWorker.addEventListener('message', (e) => { if (e.data?.select) select(e.data.select); if (e.data?.todo) goTodo(e.data.todo); });
 }
 {
   const files = new URLSearchParams(location.search).get('files');
   if (files) { history.replaceState(null, '', '/' + location.hash); setTimeout(() => showFiles(files), 300); }
+}
+{
+  const todo = new URLSearchParams(location.search).get('todo');
+  if (todo) { history.replaceState(null, '', '/' + location.hash); setTimeout(() => goTodo(todo), 300); }
 }
 if (location.hash === '#new') setTimeout(() => openDialog('claude'), 300);
 
@@ -1797,8 +1806,90 @@ function showTodos() {
 function renderTodos() {
   $('#todos-nav').classList.toggle('active', page === 'todos');
   const n = (state.todos || []).filter((t) => !t.done).length;
-  $('#todos-count').replaceChildren(n ? el('span', { title: 'Open TODOs' }, String(n)) : '');
+  const due = (state.todos || []).filter((t) => t.due).length;
+  $('#todos-count').replaceChildren(due ? el('span', { class: 'due', title: 'Reminders that have passed' }, `🔔 ${due}`) : '', n ? el('span', { title: 'Open TODOs' }, String(n)) : '');
   if (page === 'todos') drawTodos();
+}
+
+/** Show TODO `id` on the TODO page. */
+function goTodo(id) {
+  listSel.todos = id;
+  showTodos();
+  $('#todos-q').value = '';
+  todosDrawn = '';
+  renderTodos();
+}
+
+let dueBefore = new Set(); // reminders that had passed in the previous state
+
+/** Tell about reminders that have passed: a message in every window, a sound and notification once per browser. */
+async function remindTodos() {
+  const key = (t) => `${t.id}@${t.remind}`;
+  const due = (state.todos || []).filter((t) => t.due);
+  const fresh = due.filter((t) => !dueBefore.has(key(t)));
+  dueBefore = new Set(due.map(key));
+  if (!fresh.length) return;
+  const claim = () => {
+    let rang = [];
+    try { rang = JSON.parse(localStorageGet('rang')) || []; } catch { }
+    localStorageSet('rang', JSON.stringify(due.map(key)));
+    return fresh.filter((t) => !rang.includes(key(t)));
+  };
+  // The lock keeps two windows from both ringing (not available on plain http).
+  const mine = navigator.locks ? await navigator.locks.request('hub.rang', claim) : claim();
+  // Already rung here before this page was loaded: the sidebar still shows it.
+  if (!mine.length && fresh.every((t) => Date.now() - t.remind > 60000)) return;
+  const first = fresh[0];
+  toastAction(`🔔 ${first.text.length > 80 ? first.text.slice(0, 79) + '…' : first.text}${fresh.length > 1 ? ` (+${fresh.length - 1} more)` : ''}`, 'Show', () => goTodo(first.id), 30000);
+  if (!mine.length) return;
+  const silent = pling();
+  if (document.hidden || !document.hasFocus()) {
+    for (const t of mine) notify(`🔔 ${t.text}`, { body: t.notes, tag: `todo-${t.id}`, silent, data: { todo: t.id } }, () => goTodo(t.id));
+  }
+}
+
+// Browsers only let a page make sound after the user has clicked or typed in it.
+let audio = null;
+for (const type of ['pointerdown', 'keydown']) {
+  document.addEventListener(type, () => {
+    if (!window.AudioContext) return;
+    audio ??= new AudioContext();
+    if (audio.state !== 'running') audio.resume().catch(() => {});
+  }, { capture: true });
+}
+
+/** Two-tone chime; false when the browser does not allow sound yet. */
+function pling() {
+  if (audio?.state !== 'running') return false;
+  for (const [freq, delay] of [[880, 0], [1318.5, 0.16]]) {
+    const at = audio.currentTime + delay;
+    const osc = audio.createOscillator(), gain = audio.createGain();
+    osc.frequency.value = freq;
+    gain.gain.setValueAtTime(0, at);
+    gain.gain.linearRampToValueAtTime(0.25, at + 0.01);
+    gain.gain.exponentialRampToValueAtTime(0.001, at + 0.9);
+    osc.connect(gain).connect(audio.destination);
+    osc.start(at);
+    osc.stop(at + 0.9);
+  }
+  return true;
+}
+
+/** Reminder time for a row: "14:30", "tomorrow 09:00" or "24 Dec 09:00". */
+function remindLabel(ms) {
+  const d = new Date(ms), tomorrow = new Date();
+  const time = localTime(d).slice(11);
+  if (d.toDateString() === tomorrow.toDateString()) return time;
+  tomorrow.setDate(tomorrow.getDate() + 1);
+  if (d.toDateString() === tomorrow.toDateString()) return `tomorrow ${time}`;
+  const year = d.getFullYear() === new Date().getFullYear() ? undefined : 'numeric';
+  return `${d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year })} ${time}`;
+}
+
+/** Date as a datetime-local field has it: local time, "2026-12-24T09:00". */
+function localTime(d) {
+  const p = (n, len = 2) => String(n).padStart(len, '0');
+  return `${p(d.getFullYear(), 4)}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}`;
 }
 
 /** Live sessions started from the TODO (newest first). */
@@ -1847,23 +1938,24 @@ function todoRow(t) {
     el('button', { class: 'check', role: 'checkbox', 'aria-checked': String(!!t.done), 'aria-label': 'Done', title: t.done ? 'Open again (Space)' : 'Mark as done (Space)', onclick: () => saveTodo(t, { done: !t.done }) }, t.done ? '✓' : ''),
     el('button', { class: 'ti', title: `${t.text}${t.notes ? `\n\n${t.notes}` : ''}\n\nClick to edit`, onclick: () => editTodo(t) }, t.text),
     t.notes ? el('span', { class: 'tag', title: t.notes }, 'notes') : null,
+    t.remind && !t.done ? el('button', { class: `tag${t.due ? ' due' : ''}`, title: 'Change the reminder', onclick: () => editTodo(t, true) }, `🔔 ${remindLabel(t.remind)}`) : null,
     t.cwd ? el('span', { class: 'by', title: t.cwd }, t.cwd.split(/[\\/]/).filter(Boolean).pop() || t.cwd) : null,
     el('span', { class: 'meta', title: t.done ? 'done' : 'added' }, age(t.done || t.created)),
     ...live.slice(0, 2).map((s) => el('button', { class: 'go jump', title: `Go to session ${s.name} (Alt+→)`, onclick: () => select(s.id) }, `↪ ${s.name}`, el('span', { class: 'key' }, 'Alt+→'))),
     !live.length && last?.sid ? el('button', { class: 'go jump', title: `Resume the conversation "${last.name}" (Alt+→)`, onclick: () => resume({ cwd: last.cwd, name: last.name, claude_sid: last.sid }) }, 'Resume', el('span', { class: 'key' }, 'Alt+→')) : null,
-    ...(t.done ? [] : [resolveBtn, chatBtn]),
+    ...(t.done ? [] : [t.remind ? null : el('button', { class: 'go new', title: 'Set a reminder', onclick: () => editTodo(t, true) }, 'Remind'), resolveBtn, chatBtn]),
     el('button', { class: 'icon del', title: 'Delete (Del)', 'aria-label': 'Delete', onclick: () => deleteTodo(t) }, '×'));
 }
 
 function drawTodos() {
   const q = $('#todos-q').value.trim();
   const all = state.todos || [];
-  const sig = JSON.stringify([q, all, all.map((t) => todoSessions(t).map((s) => [s.id, s.name]))]);
+  const sig = JSON.stringify([q, new Date().toDateString(), all, all.map((t) => todoSessions(t).map((s) => [s.id, s.name]))]);
   if (sig === todosDrawn) return;
   todosDrawn = sig;
   const match = matcher(q);
   const items = all.filter((t) => match([t.text, t.notes, t.cwd].join(' ')));
-  const open = items.filter((t) => !t.done).sort((a, b) => b.created - a.created);
+  const open = items.filter((t) => !t.done).sort((a, b) => b.due - a.due || b.created - a.created);
   const done = items.filter((t) => t.done).sort((a, b) => b.done - a.done);
   const list = $('#todos-list');
   list.replaceChildren();
@@ -1897,18 +1989,29 @@ $('#todos-text').addEventListener('keydown', (e) => {
 
 let editing = null; // TODO in the edit dialog
 
-function editTodo(t) {
+function editTodo(t, reminder = false) {
   editing = t;
   $('#todo-text').value = t.text;
   $('#todo-notes').value = t.notes;
   $('#todo-cwd').value = t.cwd;
+  $('#todo-remind').value = t.remind ? localTime(new Date(t.remind)) : '';
   $('#todo-err').textContent = '';
   $('#todo-dlg').showModal();
+  if (reminder) $('#todo-remind').focus();
+}
+for (const b of document.querySelectorAll('[data-remind]')) {
+  b.onclick = () => {
+    const d = new Date();
+    if (b.dataset.remind === 'hour') d.setHours(d.getHours() + 1);
+    else { d.setDate(d.getDate() + 1); d.setHours(9, 0); }
+    $('#todo-remind').value = b.dataset.remind ? localTime(d) : '';
+  };
 }
 $('#todo-form').onsubmit = async (e) => {
   e.preventDefault();
+  const remind = $('#todo-remind').value ? new Date($('#todo-remind').value).getTime() : 0;
   try {
-    await api('POST', `/api/todos/${editing.id}`, { text: $('#todo-text').value, notes: $('#todo-notes').value, cwd: $('#todo-cwd').value });
+    await api('POST', `/api/todos/${editing.id}`, { text: $('#todo-text').value, notes: $('#todo-notes').value, cwd: $('#todo-cwd').value, remind });
     $('#todo-dlg').close();
   } catch (err) { $('#todo-err').textContent = err.message; }
 };

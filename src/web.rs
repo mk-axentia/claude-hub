@@ -396,7 +396,7 @@ async fn poll(app: App, tx: watch::Sender<Arc<String>>) {
         .await
         .unwrap_or_default();
         let ids: Vec<(&str, &str)> = live.iter().map(|s| (s.id.as_str(), s.claude_sid.as_str())).collect();
-        let todos = app.todos.track(&ids);
+        let todos = todos::shown(app.todos.track(&ids), tmux::now_ms());
         let json = {
             let mut p = app.persisted.lock().unwrap();
             let before = p.clone();
