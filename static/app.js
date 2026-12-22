@@ -2235,13 +2235,19 @@ function readMode() {
 
 let suggestion = ''; // what Claude Code proposes as the next prompt, shown grey in the box
 
+/** Row of Claude Code's own prompt in terminal buffer `b`, or -1 (starting up, or a dialog is open). */
+function promptRow(b) {
+  let y = b.length - 1;
+  // Its prompt has a no-break space after the ❯; earlier messages and dialog choices do not.
+  while (y >= 0 && !b.getLine(y)?.translateToString(true).startsWith('❯\u00a0')) y--;
+  return y;
+}
+
 /** Claude Code's suggested next prompt: the dim text after the ❯ of its own (covered) prompt. */
 function readSuggestion() {
   const b = terms.get(current)?.term.buffer.active;
   if (!b || currentSession()?.status !== 'idle') return '';
-  let y = b.length - 1;
-  // Its prompt has a no-break space after the ❯; earlier messages in the conversation do not.
-  while (y >= 0 && !b.getLine(y)?.translateToString(true).startsWith('❯\u00a0')) y--;
+  let y = promptRow(b);
   const rows = [];
   for (let first = y; y >= 0 && y < b.length; y++) {
     const line = b.getLine(y), text = line.translateToString(true).slice(2).trim();
@@ -2273,7 +2279,7 @@ function takeSuggestion() {
 }
 
 let modeTimer = null;
-function readModeSoon() { modeTimer ??= setTimeout(() => { modeTimer = null; readMode(); showSuggestion(); }, 300); }
+function readModeSoon() { modeTimer ??= setTimeout(() => { modeTimer = null; readMode(); showSuggestion(); layoutChat(); }, 300); }
 
 /** Send keys to the session as if typed in its terminal; false when it is not connected. */
 function typeKeys(t, s) {
@@ -2371,7 +2377,7 @@ function toggleComposer(hide) {
 // The conversation as text, read from Claude Code's transcript (server: chat.rs). The terminal
 // keeps running underneath, and shows below the chat for what only it can do: answering
 // questions and permissions, and Claude's / menus.
-const chats = new Map(); // session id -> { sid, next, el, body, tools, group, pending, items }
+const chats = new Map(); // session id -> { sid, next, el, body, tools, group, pending, items, isNew, ready }
 let peek = false;        // the user asked for the terminal
 let cameFromTerminal = false; // focus was moved to the box when the terminal was covered again
 let chatTimer = null;
@@ -2380,7 +2386,11 @@ let chatTimer = null;
 function chatOf(s) {
   if (!s || !composerShown() || localStorageGet('chat') === '0') return null;
   const c = chats.get(s.id);
-  return c?.items && c.sid === s.claude_sid ? c : null;
+  if (!c || c.sid !== s.claude_sid) return null;
+  // No messages yet: once Claude shows its prompt, so start-up questions stay visible.
+  const b = terms.get(s.id)?.term.buffer.active;
+  if (c.isNew && !c.ready && b && promptRow(b) >= 0) c.ready = true;
+  return c.items || c.ready ? c : null;
 }
 
 /** Show chat, terminal or both, for the current session's state. */
@@ -2393,10 +2403,11 @@ function layoutChat() {
   const was = [b.contains('chat'), b.contains('chat-split')];
   b.toggle('chat', !!c);
   b.toggle('chat-split', split);
-  $('#cx-view').hidden = !composerShown() || !chats.get(current)?.items;
+  $('#cx-view').hidden = !composerShown() || !(chats.get(current)?.items || chats.get(current)?.ready);
   $('#cx-view').textContent = c ? 'Terminal view' : 'Chat view';
   if (c) {
     c.busy.hidden = s.status !== 'working';
+    c.empty.hidden = c.items > 0 || c.pending.length > 0;
     for (const p of c.pending) {
       const lost = s.status === 'idle' && Date.now() - p.at > 8000;
       p.label.textContent = lost ? 'Not received yet: look in the terminal' : s.status === 'working' ? 'Queued' : 'Sending…';
@@ -2425,11 +2436,12 @@ function toBottom(c) { c.el.scrollTop = c.el.scrollHeight; }
 function makeChat(s) {
   chats.get(s.id)?.el.remove();
   const body = el('div', { class: 'cv-body' });
+  const empty = el('div', { class: 'cv-empty' }, el('b', {}, 'New conversation'), el('div', { class: 'cv-dim' }, s.cwd));
   const busy = el('div', { class: 'cv-busy' }, el('i'), 'Working…');
-  const node = el('div', { class: 'cv', tabindex: '-1' }, el('div', { class: 'cv-col' }, body, busy));
+  const node = el('div', { class: 'cv', tabindex: '-1' }, el('div', { class: 'cv-col' }, empty, body, busy));
   node.hidden = true;
   $('#chat').append(node);
-  const c = { sid: s.claude_sid, next: 0, el: node, body, busy, tools: new Map(), group: null, pending: [], items: 0 };
+  const c = { sid: s.claude_sid, next: 0, el: node, body, busy, empty, isNew: false, ready: false, tools: new Map(), group: null, pending: [], items: 0 };
   chats.set(s.id, c);
   return c;
 }
@@ -2452,6 +2464,8 @@ async function loadChat(s, c, all) {
   c.loading = true;
   try {
     const r = await fetch(onHub(`/api/chat?sid=${encodeURIComponent(c.sid)}&from=${all ? 0 : c.next}&all=${!!all}`, hubOf(s.id)));
+    // The transcript is made with the first message. (An older hub answers 404 without this text.)
+    if (r.status === 404) c.isNew = await r.text() === 'no transcript';
     if (!r.ok) return;
     const chunk = await r.json();
     const stick = atBottom(c) || !c.items;

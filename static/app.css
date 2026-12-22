@@ -441,3 +441,5 @@ body.chat #drawer-grip { z-index: 2; }
 .cv-busy i { width: 8px; height: 8px; border-radius: 50%; background: var(--accent); animation: cv-pulse 1.4s ease-in-out infinite; }
 @keyframes cv-pulse { 50% { opacity: .25; } }
 @media (prefers-reduced-motion: reduce) { .cv-busy i { animation: none; } }
+.cv-empty { padding-top: 22vh; text-align: center; }
+.cv-empty b { font-size: 20px; font-weight: 600; }
