@@ -13,6 +13,7 @@ mod tmux;
 #[cfg(windows)]
 #[path = "conpty.rs"]
 mod tmux;
+mod usage;
 mod view;
 mod web;
 
@@ -33,6 +34,8 @@ usage:
                               (Remote-SSH unless CLAUDE_HUB_ACCESS=local)
   claude-hub copy [file]      show text (file, or stdin) in a popup with a Copy button
   claude-hub hook <event>     internal: called by Claude Code hooks
+  claude-hub statusline       internal: status line of hub Claude sessions (records usage
+                              limits, then runs your own statusLine command)
   claude-hub host <id>        internal (Windows): holds one session's terminal";
 
 fn main() -> anyhow::Result<()> {
@@ -56,6 +59,7 @@ fn main() -> anyhow::Result<()> {
             tokio::runtime::Runtime::new()?.block_on(web::serve())
         }
         Some("hook") => hook::run(arg(1).unwrap_or("")),
+        Some("statusline") => usage::statusline(),
         Some("url") => {
             load_env_file();
             // How the laptop reaches the hub: argument, else CLAUDE_HUB_URL, else
