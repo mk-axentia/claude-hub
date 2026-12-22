@@ -139,6 +139,8 @@ function onState() {
   for (const id of [...unseen]) if (!ids.has(id)) unseen.delete(id);
   for (const id of [...drawerOpen]) if (!ids.has(id) || !companion(id)) { if (!firstState) { drawerOpen.delete(id); saveDrawers(); } }
   if (!firstState) layout();
+  // A peer that is offline hides its sessions for a while: keep their drafts.
+  for (const id of [...drafts.keys()]) if (!ids.has(id) && !hubOf(id) && !firstState) { drafts.delete(id); saveDrafts(); }
   // The current session ended: move to its nearest neighbour in the list (the next one, else the previous).
   if (current && !ids.has(current) && !firstState) {
     const i = listOrder.indexOf(current);
@@ -171,7 +173,7 @@ function nextPending(except) {
 {
   const box = $('#auto-next');
   box.checked = localStorageGet('autoNext') === '1';
-  box.onchange = () => { localStorageSet('autoNext', box.checked ? '1' : '0'); terms.get(current)?.term.focus(); };
+  box.onchange = () => { localStorageSet('autoNext', box.checked ? '1' : '0'); focusSession(); };
 }
 
 const WAITING = {
@@ -229,6 +231,7 @@ function el(tag, attrs = {}, ...kids) {
 
 function render() {
   renderFoundryNav();
+  showComposer();
   const list = $('#list');
   list.replaceChildren();
   const [claude, shells] = ordered();
@@ -367,7 +370,7 @@ function connectTerm(t) {
     ws.send(JSON.stringify({ cols: t.term.cols, rows: t.term.rows }));
     if (t.id === current) $('#overlay').hidden = true;
   };
-  ws.onmessage = (e) => t.term.write(new Uint8Array(e.data));
+  ws.onmessage = (e) => t.term.write(new Uint8Array(e.data), () => { if (t.id === current) readModeSoon(); });
   ws.onclose = () => {
     if (!terms.has(t.id) || t.ws !== ws) return;
     if (!state.sessions.some((s) => s.id === t.id)) return;
@@ -408,11 +411,12 @@ function select(id) {
     safeFit(t);
     if (!t.ws || t.ws.readyState > 1) connectTerm(t);
   }
+  showComposer();
   layout();
   if (panelFor !== id) restorePanel();
   $('#overlay').hidden = !t.ws || t.ws.readyState === 1 || t.ws.readyState === 0;
   if (window.matchMedia('(max-width: 760px)').matches) document.body.classList.add('side-hidden');
-  t.term.focus();
+  focusSession();
   render();
   showPendingCopy();
 }
@@ -464,7 +468,7 @@ async function toggleShell() {
       drawerOpen.delete(s.id);
       saveDrawers();
       layout();
-      terms.get(s.id)?.term.focus();
+      focusSession();
     } else {
       shTerm?.term.focus();
     }
@@ -514,7 +518,7 @@ window.addEventListener('focus', () => {
   unseen.delete(current);
   render();
   // A full-screen page keeps the keys; the terminal under it is hidden.
-  if (!page) terms.get(current)?.term.focus();
+  if (!page && !document.activeElement?.closest('.term, #composer')) focusSession();
 });
 document.addEventListener('visibilitychange', () => {
   if (!document.hidden && current) { unseen.delete(current); render(); }
@@ -552,6 +556,16 @@ const SHORTCUTS = [
     ['↑ ↓ Enter C R →', 'PR / work item pages: move, open in browser, new Claude session, Review (PRs), go to its session (also Home/End, PgUp/PgDn)'],
     ['F1 / Alt+?', 'This list'],
   ]],
+  ['Prompt box (Claude sessions)', [
+    ['Enter / Shift+Enter', 'Send / newline'],
+    ['Alt+K', 'Switch between the prompt box and the terminal'],
+    ['Alt+Shift+K', 'Hide or show the prompt box'],
+    ['Shift+Tab', 'Next permission mode'],
+    ['Esc', 'Stop Claude while it is working'],
+    ['↑ ↓', 'Earlier prompts sent from the box (when it is empty)'],
+    ['/ or !', 'As first character: continue in the terminal, which has the command menu'],
+    ['Ctrl+Enter', 'Send even though Claude is waiting for an answer in the terminal'],
+  ]],
   ['Terminal', [
     ['Shift+Enter', 'Newline in Claude\'s prompt'],
     ['Ctrl+V', 'Paste (images/files are uploaded)'],
@@ -575,7 +589,7 @@ function showKeys() {
 $('#keys-btn').onclick = showKeys;
 $('#update-btn').onclick = hardReload;
 $('#reload-btn').onclick = hardReload;
-$('#keys').addEventListener('close', () => terms.get(current)?.term.focus());
+$('#keys').addEventListener('close', () => focusSession());
 
 // `claude-hub copy` from a session you are not looking at waits until you switch to it.
 // copySeen: session id -> time of its newest copy popup already shown (survives reloads).
@@ -652,7 +666,7 @@ $('#paste').addEventListener('close', () => {
   const v = $('#paste-text').value;
   $('#paste-text').value = '';
   if ($('#paste').returnValue === 'ok' && v) uploadFiles([new File([v], 'paste.txt', { type: 'text/plain' })]);
-  else terms.get(current)?.term.focus();
+  else focusSession();
 });
 $('#paste-nav').onclick = pasteAsFile;
 
@@ -716,7 +730,7 @@ $('#copy-btn').onclick = async () => {
     toast('Copied');
   } catch (e) { toast(`Copy failed: ${e.message}`, true); }
 };
-$('#copy').addEventListener('close', () => terms.get(current)?.term.focus());
+$('#copy').addEventListener('close', () => focusSession());
 
 function globalShortcut(e) {
   if (e.type === 'keydown' && e.code === 'F1' && !e.ctrlKey && !e.altKey) { showKeys(); return true; }
@@ -745,6 +759,7 @@ function globalShortcut(e) {
   if (e.code === 'KeyO') { togglePorts(); return true; }
   if (e.code === 'KeyV') { pasteAsFile(); return true; }
   if (e.code === 'KeyC' && page !== 'prs' && page !== 'issues') { newFile(); return true; }
+  if (e.code === 'KeyK') { toggleComposer(e.shiftKey); return true; }
   if (e.code === 'KeyY') { switchFoundry(); return true; }
   if (e.code === 'KeyE') { toggleEdit(); return true; }
   if (e.code === 'KeyJ') {
@@ -862,7 +877,7 @@ function ask({ title, text = '', value, ok = 'OK', danger = false }) {
   d.showModal();
   if (value !== undefined) input.select(); else $('#ask-ok').focus();
   return new Promise((resolve) => d.addEventListener('close', () => {
-    terms.get(current)?.term.focus();
+    focusSession();
     resolve(d.returnValue === 'ok' ? (value !== undefined ? input.value : true) : null);
   }, { once: true }));
 }
@@ -1002,7 +1017,7 @@ $('#dlg-form').addEventListener('submit', async (e) => {
     $('#dlg-ok').disabled = false;
   }
 });
-dlg.addEventListener('close', () => terms.get(current)?.term.focus());
+dlg.addEventListener('close', () => focusSession());
 
 $('#new-claude').onclick = () => openDialog('claude');
 $('#new-shell').onclick = () => openDialog('shell');
@@ -1193,7 +1208,7 @@ function showFile(body, path, cwd, hub = '', edit = false) {
 function closePreview() {
   savePanel(null);
   hidePanel();
-  terms.get(current)?.term.focus();
+  focusSession();
 }
 
 function hidePanel() {
@@ -1520,7 +1535,7 @@ function closePage() {
   $('#ports').hidden = true;
   fitCurrent();
   render();
-  terms.get(current)?.term.focus();
+  focusSession();
 }
 
 async function loadPrs() {
@@ -2049,15 +2064,19 @@ function toast(text, isErr = false) {
   toastTimer = setTimeout(() => { n.hidden = true; }, isErr ? 6000 : 2500);
 }
 
+/** Paths as one bracketed paste, so Claude Code treats image paths like a dropped file. */
+function quotePaths(paths) { return paths.map((p) => (/\s/.test(p) ? `"${p}"` : p)).join(' ') + ' '; }
+
 async function uploadFiles(files) {
-  const t = terms.get(current);
+  const t = terms.get(current), sid = current;
+  const box = composerShown() && !document.activeElement?.closest('.term');
   if (!t) { toast('Open a session first', true); return; }
   const paths = [];
   for (const f of files) {
     const name = f.name && f.name !== 'image.png' ? f.name : `pasted.${(f.type.split('/')[1] || 'bin').replace('jpeg', 'jpg')}`;
     toast(`Uploading ${name}…`);
     try {
-      const r = await fetch(onHub(`/api/upload?name=${encodeURIComponent(name)}`, hubOf(current)), { method: 'POST', body: f });
+      const r = await fetch(onHub(`/api/upload?name=${encodeURIComponent(name)}`, hubOf(sid)), { method: 'POST', body: f });
       if (!r.ok) throw new Error(await r.text());
       paths.push((await r.json()).path);
     } catch (err) {
@@ -2065,8 +2084,14 @@ async function uploadFiles(files) {
       return;
     }
   }
-  // Bracketed paste, so Claude Code treats image paths like a dropped file.
-  t.term.paste(paths.map((p) => (/\s/.test(p) ? `"${p}"` : p)).join(' ') + ' ');
+  if (box) {
+    attachFiles(sid, paths.map((path, i) => ({
+      path, name: files[i].name || 'pasted', url: files[i].type.startsWith('image/') ? URL.createObjectURL(files[i]) : '',
+    })));
+    $('#toast').hidden = true;
+    return;
+  }
+  t.term.paste(quotePaths(paths));
   t.term.focus();
   toast(`Uploaded ${paths.length} file${paths.length > 1 ? 's' : ''}`);
 }
@@ -2101,6 +2126,183 @@ window.addEventListener('hashchange', () => {
   if (id === 'new') openDialog('claude');
   else if (id && id !== current) select(id);
 });
+
+// ------------------------------------------------------------ prompt box (Claude sessions, not on touch)
+
+// The unsent prompt per session: { text, files: [{ path, name, url }] }. Kept in localStorage
+// because the page reloads by itself when the hub is upgraded.
+const drafts = new Map(Object.entries(JSON.parse(localStorageGet('drafts') || '{}')));
+const sentPrompts = new Map(); // session id -> prompts sent from the box, oldest first
+let composerFor = null;        // session whose draft is in the box
+let recall = -1;               // index in sentPrompts while browsing with ↑/↓
+
+const currentSession = () => state.sessions.find((s) => s.id === current);
+function composerShown() { return !TOUCH && localStorageGet('composer') !== '0' && currentSession()?.kind === 'claude'; }
+
+/** Focus where the user types: the prompt box, or the terminal (shells, and questions Claude asks there). */
+function focusSession() {
+  if (composerShown() && currentSession().status !== 'waiting') $('#cx-text').focus();
+  else terms.get(current)?.term.focus();
+}
+
+function draftOf(id) {
+  if (!drafts.has(id)) drafts.set(id, { text: '', files: [] });
+  return drafts.get(id);
+}
+
+function saveDrafts() {
+  const keep = [...drafts].filter(([, d]) => d.text || d.files.length)
+    .map(([id, d]) => [id, { text: d.text, files: d.files.map((f) => ({ ...f, url: '' })) }]);
+  localStorageSet('drafts', JSON.stringify(Object.fromEntries(keep)));
+}
+
+function growComposer() {
+  const text = $('#cx-text');
+  text.style.height = 'auto';
+  text.style.height = text.scrollHeight + 'px';
+}
+
+function setComposerText(v) {
+  $('#cx-text').value = v;
+  draftOf(composerFor).text = v;
+  growComposer();
+}
+
+/** Bring the box in line with the current session: visibility, draft and status. */
+function showComposer() {
+  const on = composerShown();
+  $('#composer').hidden = !on;
+  document.body.classList.toggle('composer', on);
+  $('#cx-show').hidden = on || TOUCH || currentSession()?.kind !== 'claude';
+  if (!on) return;
+  const s = currentSession();
+  if (composerFor !== s.id) {
+    composerFor = s.id;
+    recall = -1;
+    setComposerText(draftOf(s.id).text);
+    renderAttachments();
+    readMode();
+  }
+  $('#cx-stop').hidden = s.status !== 'working';
+  $('#cx-wait').hidden = s.status !== 'waiting';
+  $('#cx-wait-text').textContent = `Claude ${WAITING[s.reason] || WAITING.permission}: answer in the terminal above.`;
+  $('#cx-text').placeholder = s.status === 'working' ? 'Claude is working. Send a message to queue it' : 'Message Claude   ( / for commands )';
+}
+
+function renderAttachments() {
+  const d = draftOf(composerFor);
+  $('#cx-files').hidden = !d.files.length;
+  $('#cx-files').replaceChildren(...d.files.map((f) => el('span', { class: 'cx-file', title: f.path },
+    f.url ? el('img', { src: f.url, alt: '' }) : null,
+    el('span', { class: 'cx-name' }, f.name),
+    el('button', { type: 'button', class: 'icon', title: 'Remove', 'aria-label': `Remove ${f.name}`, onclick: () => {
+      d.files.splice(d.files.indexOf(f), 1);
+      if (f.url) URL.revokeObjectURL(f.url);
+      saveDrafts();
+      renderAttachments();
+      $('#cx-text').focus();
+    } }, '×'))));
+}
+
+function attachFiles(id, files) {
+  draftOf(id).files.push(...files);
+  saveDrafts();
+  if (id === composerFor) { renderAttachments(); $('#cx-text').focus(); }
+}
+
+// Claude Code prints its permission mode under its prompt; there is no hook for it.
+function readMode() {
+  const b = terms.get(current)?.term.buffer.active;
+  let mode = '';
+  // The last lines with text: the screen below them is empty while the conversation is short.
+  for (let y = (b?.length || 0) - 1, seen = 0; y >= 0 && seen < 12 && !mode; y--) {
+    const line = b.getLine(y)?.translateToString(true) || '';
+    if (line.trim()) seen++;
+    mode = /(?:⏵⏵|⏸)\s*(.+?) on\b/.exec(line)?.[1] || '';
+  }
+  $('#cx-mode-name').textContent = mode ? mode[0].toUpperCase() + mode.slice(1) : 'Mode';
+}
+let modeTimer = null;
+function readModeSoon() { modeTimer ??= setTimeout(() => { modeTimer = null; readMode(); }, 300); }
+
+/** Send keys to the session as if typed in its terminal; false when it is not connected. */
+function typeKeys(t, s) {
+  if (t?.ws?.readyState !== 1) { toast('Not connected to the session', true); return false; }
+  t.typedAt = Date.now();
+  sendInput(t, enc.encode(s));
+  return true;
+}
+
+async function sendComposer(force) {
+  const s = currentSession(), t = terms.get(current), d = draftOf(composerFor);
+  if (!s || !t || (!d.text.trim() && !d.files.length)) return;
+  // Enter would pick an answer in the open question or permission dialog.
+  if (s.status === 'waiting' && !force) { toast('Claude is waiting for an answer in the terminal. Ctrl+Enter sends anyway.', true); return; }
+  if (t.ws?.readyState !== 1) { toast('Not connected to the session: nothing was sent', true); return; }
+  const text = d.text, paths = d.files.map((f) => f.path);
+  for (const f of d.files) if (f.url) URL.revokeObjectURL(f.url);
+  drafts.delete(s.id);
+  saveDrafts();
+  if (text.trim()) sentPrompts.set(s.id, [...(sentPrompts.get(s.id) || []), text].slice(-50));
+  recall = -1;
+  setComposerText('');
+  renderAttachments();
+  // Paths are a paste of their own, and each paste gets a moment to land before the next key.
+  const pause = (ms) => new Promise((r) => setTimeout(r, ms));
+  if (paths.length) { t.term.paste(quotePaths(paths)); await pause(250); }
+  if (text) { t.term.paste(text); await pause(60); }
+  typeKeys(t, '\r');
+}
+
+/** Alt+K: move between box and terminal (showing the box if hidden); with Shift: hide or show it. */
+function toggleComposer(hide) {
+  if (TOUCH || currentSession()?.kind !== 'claude') { toast('Open a Claude session first'); return; }
+  const shown = composerShown();
+  if (hide || !shown) {
+    localStorageSet('composer', shown ? '0' : '1');
+    showComposer();
+  }
+  if (composerShown() && document.activeElement !== $('#cx-text')) $('#cx-text').focus();
+  else terms.get(current)?.term.focus();
+}
+
+{
+  const form = $('#composer'), text = $('#cx-text');
+  new ResizeObserver(() => document.body.style.setProperty('--cx-h', form.offsetHeight + 'px')).observe(form);
+  text.addEventListener('input', () => { recall = -1; draftOf(composerFor).text = text.value; growComposer(); saveDrafts(); });
+  form.addEventListener('submit', (e) => { e.preventDefault(); sendComposer(false); text.focus(); });
+  // Clicking anywhere in the box puts the cursor in the text.
+  $('#cx-box').addEventListener('click', (e) => { if (!e.target.closest('button, textarea')) text.focus(); });
+  $('#cx-stop').onclick = () => { typeKeys(terms.get(current), '\x1b'); text.focus(); };
+  $('#cx-mode').onclick = () => { typeKeys(terms.get(current), '\x1b[Z'); text.focus(); };
+  $('#cx-answer').onclick = () => terms.get(current)?.term.focus();
+  $('#cx-hide').onclick = () => toggleComposer(true);
+  $('#cx-show').onclick = () => toggleComposer(false);
+  $('#cx-attach').onclick = () => $('#cx-pick').click();
+  $('#cx-pick').onchange = async (e) => { const files = [...e.target.files]; e.target.value = ''; text.focus(); if (files.length) await uploadFiles(files); };
+  text.addEventListener('keydown', (e) => {
+    if (e.isComposing || e.altKey || e.metaKey) return;
+    const t = terms.get(current);
+    if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendComposer(e.ctrlKey); return; }
+    if (e.key === 'Tab' && e.shiftKey) { e.preventDefault(); typeKeys(t, '\x1b[Z'); return; }
+    if (e.key === 'Escape' && currentSession()?.status === 'working') { e.preventDefault(); typeKeys(t, '\x1b'); return; }
+    if (!text.value && (e.key === '/' || e.key === '!') && currentSession()?.status !== 'waiting') {
+      e.preventDefault();
+      if (typeKeys(t, e.key)) t.term.focus();
+      return;
+    }
+    const list = sentPrompts.get(composerFor) || [];
+    if ((e.key === 'ArrowUp' || e.key === 'ArrowDown') && list.length && (!text.value || recall >= 0)) {
+      const i = recall < 0 ? list.length : recall;
+      const next = i + (e.key === 'ArrowUp' ? -1 : 1);
+      if (next < 0 || (recall < 0 && e.key === 'ArrowDown')) return;
+      e.preventDefault();
+      recall = next < list.length ? next : -1;
+      setComposerText(recall < 0 ? '' : list[recall]);
+      saveDrafts();
+    }
+  });
+}
 
 // ------------------------------------------------------------ compose bar (touch devices)
 

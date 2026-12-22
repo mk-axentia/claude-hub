@@ -41,6 +41,12 @@ closing the browser does not affect the sessions; reopen the page and they are t
   Ctrl+C copies when text is selected, Ctrl+= / Ctrl+- font size. Double-click a name
   to rename it. Mouse wheel scrolls back (tmux); drag selects and copies to the
   laptop clipboard; Shift+drag uses the browser's own selection.
+- Prompt box: Claude sessions have a text box under the terminal (not on touch devices, which
+  have the compose bar). Enter sends, Shift+Enter is a newline, pasted or dropped files become
+  attachments, and there are buttons for the permission mode and for stopping Claude. Each
+  session keeps its own unsent text. Questions and permissions are still answered in the
+  terminal; meanwhile Enter in the box does not send. `/` or `!` as first character continues in
+  the terminal. Alt+K moves between box and terminal, Alt+Shift+K hides the box.
 - Session shell: Ctrl+` (or `>_` on a Claude session in the sidebar) opens a shell
   drawer under that Claude session, started in its directory. Each Claude session
   has its own; Ctrl+` again focuses it / closes the drawer (the shell keeps running).

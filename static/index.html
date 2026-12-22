@@ -94,6 +94,22 @@
       <button id="cb-send" type="submit">Send</button>
     </div>
   </form>
+  <form id="composer" hidden>
+    <div id="cx-wait" hidden><span id="cx-wait-text"></span><button type="button" id="cx-answer">Go to terminal</button></div>
+    <div id="cx-box">
+      <div id="cx-files" hidden></div>
+      <textarea id="cx-text" rows="1" aria-label="Message Claude"></textarea>
+      <div id="cx-row">
+        <button type="button" id="cx-attach" class="icon" title="Attach files (or paste / drop them)" aria-label="Attach files">+</button>
+        <button type="button" id="cx-mode" class="icon" title="Permission mode: click for the next one (Shift+Tab)"><span id="cx-mode-name">Mode</span></button>
+        <button type="button" id="cx-hide" class="icon" title="Hide the prompt box and type in the terminal (Alt+Shift+K)">Hide</button>
+        <button type="button" id="cx-stop" title="Stop Claude (Esc)" aria-label="Stop Claude" hidden><i></i></button>
+        <button type="submit" id="cx-send" title="Send (Enter)" aria-label="Send">↑</button>
+      </div>
+    </div>
+    <input type="file" id="cx-pick" multiple hidden>
+  </form>
+  <button id="cx-show" class="icon" title="Show the prompt box (Alt+K)" hidden>Show prompt box</button>
   <div id="empty">
     <p>No session open.</p>
     <p><button data-new="claude">+ Claude <span class="key">Alt+N</span></button> <button data-new="shell">+ Shell <span class="key">Alt+T</span></button></p>

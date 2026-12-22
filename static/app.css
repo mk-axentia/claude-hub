@@ -351,3 +351,30 @@ body.touch .key, body.touch #keys-btn { display: none !important; }
 .ed-host { flex: 1; min-height: 0; }
 #pv-edit.on, #fx-edit.on { background: var(--accent); border-color: var(--accent); color: #fff; }
 .hubtag.foundry { border-color: var(--waiting); color: var(--waiting); }
+
+/* Prompt box under the terminal of a Claude session. */
+body.composer #terms { bottom: var(--cx-h, 104px); }
+#composer { position: absolute; left: 0; right: 0; bottom: 0; padding: 8px 16px 14px; background: #101216; }
+#cx-box, #cx-wait { max-width: 860px; margin: 0 auto; }
+#cx-box { background: var(--hover); border: 1px solid #3a4150; border-radius: 14px; padding: 12px 10px 8px 14px; cursor: text; }
+#cx-box:focus-within { border-color: var(--dim); }
+#cx-text { display: block; width: 100%; max-height: 40vh; padding: 0; border: 0; outline: 0; resize: none; overflow-y: auto;
+  background: none; color: var(--fg); font: 15px/1.5 system-ui, "Segoe UI", sans-serif; }
+#cx-text::placeholder { color: var(--dim); }
+#cx-row { display: flex; align-items: center; gap: 4px; margin: 8px 0 0 -6px; }
+#cx-row .icon:hover, #cx-show:hover { background: var(--active); color: var(--fg); }
+#cx-attach { font-size: 19px; line-height: 1; padding: 4px 8px; }
+#cx-mode, #cx-hide { font-size: 12px; padding: 5px 8px; }
+#cx-hide { margin-left: auto; }
+#cx-send, #cx-stop { width: 30px; height: 30px; flex: none; padding: 0; border-radius: 8px; display: grid; place-items: center; }
+#cx-send { background: var(--accent); border-color: var(--accent); color: #fff; font-size: 17px; }
+#cx-stop i { width: 10px; height: 10px; border-radius: 2px; background: var(--fg); }
+#cx-files { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
+.cx-file { display: flex; align-items: center; gap: 6px; max-width: 240px; padding: 4px 4px 4px 8px; font-size: 12px;
+  background: var(--bg); border: 1px solid var(--line); border-radius: 8px; }
+.cx-file img { width: 32px; height: 32px; margin-left: -4px; object-fit: cover; border-radius: 5px; }
+.cx-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#cx-wait { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 0 4px 8px 14px; color: var(--waiting); }
+#cx-show { position: absolute; right: 18px; bottom: 6px; font-size: 12px; background: var(--side); }
+body.composer:not(.page) #toast { bottom: calc(var(--cx-h, 104px) + 6px); }
+body.page #composer, body.page #cx-show { display: none; }
